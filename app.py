@@ -57,7 +57,7 @@ SIMULATION = "Simulated ARIMA series"
 UPLOAD = "Upload CSV or Excel"
 COMPARE, TEST = "4 · Compare methods", "5 · Final test"
 STAGES = ["1 · Choose a series", "2 · Split the data", "3 · Analyze the series", COMPARE, TEST, "6 · Forecast the future"]
-REPOSITORY = "https://github.com/ymac344/-App-TimeSeriesPractice/blob/main"
+REPOSITORY = "https://github.com/ymac344/app-practice-ts/blob/main"
 # Shown behind the question mark next to each dataset.
 ABOUT = {
     "Daily demand": f"""**Daily demand**

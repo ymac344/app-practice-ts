@@ -112,8 +112,8 @@ with st.sidebar:
         st.markdown('[University of Rochester](https://www.rochester.edu/)  \n[Simon Business School](https://simon.rochester.edu/)')
         st.markdown('**Instructor**  \n[Yaron Shaposhnik](https://yaronshap.github.io/)')
         st.markdown('**Licensing**')
-        st.caption('MLPractice is released under the [MIT License](https://github.com/ymac344/ModelPractice/blob/main/LICENSE). Third-party components retain their own licenses.')
-        st.markdown('[Source code](https://github.com/ymac344/ModelPractice)')
+        st.caption('MLPractice is released under the [MIT License](https://github.com/ymac344/app-practice-ml/blob/main/LICENSE). Third-party components retain their own licenses.')
+        st.markdown('[Source code](https://github.com/ymac344/app-practice-ml)')
 
 if S.get('_restored_seal'):
     st.info('This study’s final test was already revealed. Its committed workflow was restored to preserve the test lock; earlier snapshots remain in the repository.')

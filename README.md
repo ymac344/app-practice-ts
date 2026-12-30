@@ -88,7 +88,7 @@ python3 -m venv .venv
 
 Open [localhost on port 8503](http://localhost:8503). On Windows use `.venv\Scripts\python -m streamlit run app.py` after installing the dependencies in that environment.
 
-For Streamlit Community Cloud use `ymac344/-App-TimeSeriesPractice`, branch `main`, entry point `app.py`, Python 3.14. Use public or synthetic data on shared deployments.
+For Streamlit Community Cloud use `ymac344/app-practice-ts`, branch `main`, entry point `app.py`, Python 3.14. Use public or synthetic data on shared deployments.
 
 For forecasting tests install pytest and run `python -m pytest -q tests/test_forecasting.py`. The full development environment uses `requirements-dev.txt`.
 

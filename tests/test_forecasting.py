@@ -499,7 +499,7 @@ def test_about_the_app():
     about = next(e for e in app.sidebar.expander if e.label == "About the app")
     text = " ".join(m.value for m in [*about.markdown, *about.caption])
     assert "https://practice-ml.streamlit.app/" in text and "MIT License" in text
-    assert "(https://github.com/ymac344/-App-TimeSeriesPractice)" in text
+    assert "(https://github.com/ymac344/app-practice-ts)" in text
 
 
 def exported(app):
