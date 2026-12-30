@@ -1145,7 +1145,7 @@ if state.get("stage") not in available:
 
 with st.sidebar:
     st.image(ROOT / "static/urochester-simon-white.svg", width=224)
-    st.markdown("### Steps", help="Complete each step to reveal the next one. ✓ means complete.")
+    st.markdown("### Time Series Workflow", help="Complete each step to reveal the next one. ✓ means complete.")
     done = state.reached + (state.future is not None)
     stage = st.radio("Stages", available, key="stage", label_visibility="collapsed",
                      format_func=lambda name: name + (" ✓" if STAGES.index(name) < done else ""))
