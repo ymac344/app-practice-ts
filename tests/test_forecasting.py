@@ -257,7 +257,8 @@ def test_filter_app(monkeypatch):
         click(app, label)
     choose(app, ["Mean", "SARIMAX"])
     features = next(m for m in app.multiselect if m.label == "Features")
-    assert features.options == ["price", "featured"]
+    assert features.options == ["featured"]
+    assert any("never changes in this series: price" in c.value for c in app.caption)
     features.set_value(["featured"]).run()
     next(b for b in app.button if b.label == "Compare on validation data").click().run()
     assert not app.exception and not app.error
@@ -467,3 +468,26 @@ def test_code_links_point_to_each_method():
               if "forecasting.py#L" in c.value]
     names = [*FAMILIES["Simple methods"], "Simple exponential smoothing"]
     assert [line.split('"')[1] for line in linked] == names
+
+
+def test_retail_app():
+    app = start("E-retailer sales (Lecture 3)")
+    assert not app.exception and not app.error and not app.warning
+    series = app.session_state["series"]
+    frame = pd.read_csv(ROOT / "data/eretailer_sales.csv")
+    assert series.target == "weekly_sales" and series.y.index.freqstr == "W-MON"
+    assert series.y.tolist() == frame[frame.sku == 25].weekly_sales.tolist() and len(series.y) == 100
+    assert any("demandprediction.github.io/dataset.html" in m.value and "Cohen" in m.value for m in app.markdown)
+    # Without the filter, the app adds up all the products.
+    next(b for b in app.selectbox if b.label == "Filter by (optional)").set_value(None).run()
+    assert app.session_state["series"].y.sum() == frame.weekly_sales.sum()
+    next(b for b in app.selectbox if b.label == "Filter by (optional)").set_value("sku").run()
+    for label in CONTINUE:
+        click(app, label)
+    choose(app, ["Naive", "ARIMA", "SARIMAX"])
+    features = next(m for m in app.multiselect if m.label == "Features")
+    assert features.options == ["feat_main_page", "price"] and features.value == ["feat_main_page"]
+    assert any("weekly_revenue is not in the list" in c.value for c in app.caption)
+    for label in ["Compare on validation data", "Continue to the final test", "Reveal final test", "Continue to the forecast"]:
+        click(app, label)
+    assert list(app.session_state["runs"]) == ["Naive", "ARIMA", "SARIMAX"]

@@ -46,9 +46,11 @@ LINKS = {
 PALETTE = [BLUE, "#D57A00", "#008678", "#9345BC", "#B33F62", "#5F6B7A", "#7A4B14", "#2E9E2E"]
 # The colors of the training, validation and test sets in the slides.
 SETS = {"Training": "#8FCF9B", "Validation": "#FFD82B", "Final test": "#8C8C8C"}
+RETAIL = "E-retailer sales (Lecture 3)"
 EXAMPLES = {
     "Daily demand": ("daily_demand.csv", "365 simulated days of unit sales. Try SARIMAX with the planned promotion flag."),
     "Airline passengers": ("airline_passengers.csv", "The example from the lecture: monthly passengers in thousands, 1949 to 1960."),
+    RETAIL: ("eretailer_sales.csv", "Weekly sales of 44 products over 100 weeks. Choose a product with the filter below."),
 }
 SIMULATION = "Simulated ARIMA series"
 UPLOAD = "Upload CSV or Excel"
@@ -71,6 +73,17 @@ It has a clear trend and a yearly season. This is the example from the lecture.
 - **Columns:** `month`, `passengers`
 - **Source:** Box, Jenkins and Reinsel, *Time Series Analysis, Forecasting and Control*, series G. \
 [Dataset page](https://search.r-project.org/R/refmans/datasets/html/AirPassengers.html)""",
+    RETAIL: """**E-retailer sales (Lecture 3)**
+
+Weekly sales of 44 products (SKUs) of an online retailer of tech gadgets, from October 2016 to September 2018. \
+There are 4,400 rows, one per product and week, sorted by product and then by week. \
+The app starts with product 25, the one plotted in the lecture. Choose another `sku`, or clear the filter to add up all the products.
+
+- **Columns:** `week`, `sku`, `weekly_sales` (units), `feat_main_page` (whether the product was featured on the main page), \
+`color`, `price`, `vendor`, `functionality` (product category), `weekly_revenue` (`weekly_sales` × `price`, added for this course)
+- **Source:** [Demand Prediction in Retail: dataset page](https://demandprediction.github.io/dataset.html), raw dataset
+- **Reference:** Cohen, M. C., Gras, P.-E., Pentecoste, A., & Zhang, R. (2022). [*Demand Prediction in Retail: A Practical \
+Guide to Leverage Data and Predictive Analytics*](https://doi.org/10.1007/978-3-030-85855-1). Springer Series in Supply Chain Management 14.""",
     SIMULATION: f"""**Simulated ARIMA series**
 
 Series of 100 periods drawn from the models on the lecture's ARIMA family slides: AR, MA, ARMA, ARIMA and SARIMA. \
@@ -507,7 +520,8 @@ def read_series():
     if filters := [c for c in targets if c != target]:
         with columns[2]:
             filter_column = keep(st.selectbox, "Filter by (optional)", filters, key=f"filter {dataset} {date} {target}",
-                                 default=None, index=None, placeholder="No filter: use all rows",
+                                 default="sku" if source == RETAIL and "sku" in filters else None,
+                                 index=None, placeholder="No filter: use all rows",
                                  help="Keep only the rows with one value of a column, for example one product.")
     if filter_column is not None:
         values = data[filter_column].dropna().unique().tolist()
@@ -520,7 +534,7 @@ def read_series():
             values.sort(key=str)
         with columns[3]:
             value = keep(st.selectbox, f"Value of {filter_column}", values, key=f"value {dataset} {filter_column}",
-                         default=values[0])
+                         default=25 if source == RETAIL and filter_column == "sku" else values[0])
         data = data[data[filter_column] == value]
     rows = len(data)
     flags = binary_columns(data)
@@ -793,8 +807,17 @@ def feature_settings():
     data, date = state.series.data, state.series.date
     available = [c for c in data.select_dtypes(include="number")
                  if c not in (date, state.series.target, state.series.filter_column)]
+    constant = [c for c in available if data[c].nunique() < 2]
+    # Revenue is sales times price, so either one gives the other away.
+    leaks = [c for c in available if {c, state.series.target} == {"weekly_sales", "weekly_revenue"}]
+    available = [c for c in available if c not in leaks and c not in constant]
+    suggested = {"Daily demand": "promotion", RETAIL: "feat_main_page"}.get(state.series.source)
     predictors = keep(st.multiselect, "Features", available, key=f"features {state.series_id}",
-                      default=["promotion"] if state.series.source == "Daily demand" and "promotion" in available else [])
+                      default=[suggested] if suggested in available else [])
+    if constant:
+        st.caption(f"Not in the list, because the value never changes in this series: {', '.join(map(str, constant))}.")
+    if leaks:
+        st.caption(f"{leaks[0]} is not in the list, because it is computed from the same sales that we want to predict (data leakage).")
     st.caption("Use only features whose future values are known when you forecast, such as a planned promotion."
                + (" Each date has the average of its rows." if state.series.combined else ""))
     if not predictors:
