@@ -5,8 +5,8 @@ import pandas as pd
 import pytest
 from streamlit.testing.v1 import AppTest
 
-from forecasting import (FAMILIES, HIDDEN_MODELS, MODELS, Settings, backtest, best_alpha, forecast, prepare, ses,
-                         smoothing_parameters)
+from forecasting import (FAMILIES, FORMULAS, HIDDEN_MODELS, MODELS, NOTES, SIMULATED, Settings, arima_label, backtest,
+                         best_alpha, difference, forecast, prepare, ses, simulate, smoothing_parameters)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -46,7 +46,7 @@ def test_app():
         assert not app.exception and not app.error
         next(b for b in app.button if b.label == label).click().run()
     assert not app.exception and not app.error
-    assert len(app.session_state["runs"]) == 6
+    assert len(app.session_state["runs"]) == 7
     assert len(app.session_state["final"]) == 14
     assert any(b.label == "Download forecast" for b in app.get("download_button"))
     app.sidebar.slider[0].set_value(2).run()
@@ -81,9 +81,10 @@ def test_lecture_numeric_example():
     y = pd.Series([100, 120, 110, 130, 120, 140], dtype=float,
                   index=pd.date_range("2027-01-04", periods=6, freq="W-MON"))
     cfg = Settings(season=2, alpha=0.4)
-    expected = {"Mean": 120, "Naive": 140, "Seasonal naive": 120, "Drift": 148, "Simple exponential smoothing": 127.0}
-    for name, value in expected.items():
-        assert round(forecast(y, 1, name, cfg).iloc[0], 1) == value
+    expected = {"Mean": [120] * 3, "Naive": [140] * 3, "Seasonal naive": [120, 140, 120],
+                "Drift": [148, 156, 164], "Simple exponential smoothing": [127.0] * 3}
+    for name, values in expected.items():
+        np.testing.assert_allclose(forecast(y, 3, name, cfg).round(1), values)
     steps = [round(ses(y.iloc[:n], [0.4])[0][0], 1) for n in range(1, 7)]
     assert steps == [100, 108, 108.8, 117.3, 118.4, 127.0]
 
@@ -110,3 +111,51 @@ def test_airline_app_with_every_method_and_rolling_windows():
     assert not app.exception and not app.error
     assert len(app.session_state["runs"]) == len(MODELS) - 1
     assert all(len(run) == 24 for run in app.session_state["runs"].values())
+
+
+def test_arima_family(series):
+    assert set(FORMULAS) | set(NOTES) == set(MODELS)
+    cfg = Settings(order=(2, 1, 1), seasonal=(1, 0, 0))
+    assert [arima_label(name, cfg) for name in ("AR", "MA", "ARMA", "ARIMA", "SARIMA")] == [
+        "AR(2)", "MA(1)", "ARMA(2,1)", "ARIMA(2,1,1)", "SARIMA(2,1,1)(1,0,0), m=7"]
+    # The special cases on the slide: ARIMA(0,1,0) is naive, and ARIMA(0,1,1) is SES with alpha = 1 + theta.
+    naive = forecast(series, 5, "ARIMA", Settings(order=(0, 1, 0), constant=False))
+    np.testing.assert_allclose(naive, forecast(series, 5, "Naive", Settings()))
+    y = prepare(simulate("AR(1)", 1), "week", "sales")
+    arima = forecast(y, 5, "ARIMA", Settings(order=(0, 1, 1), constant=False))
+    theta = float(arima.attrs["arima"]["Estimates"].split("= ")[1])
+    ses_forecast = forecast(y, 5, "Simple exponential smoothing", Settings(alpha=1 + theta))
+    np.testing.assert_allclose(arima, ses_forecast, rtol=0.01)
+    # With c, the forecast of ARIMA(0,1,0) is the drift method.
+    np.testing.assert_allclose(forecast(series, 5, "ARIMA", Settings(order=(0, 1, 0))),
+                               forecast(series, 5, "Drift", Settings()), rtol=1e-3)
+    for name, order in [("AR", (0, 1, 1)), ("MA", (1, 1, 0)), ("ARMA", (1, 1, 0))]:
+        with pytest.raises(ValueError, match="at least 1"):
+            forecast(series, 5, name, Settings(order=order))
+
+
+def test_constant_uses_lecture_notation():
+    y = prepare(simulate("ARIMA(1,1,0)", 3, 3000), "week", "sales")
+    text = forecast(y, 1, "ARIMA", Settings(order=(1, 1, 0))).attrs["arima"]["Estimates"]
+    c, phi = (float(part.split("= ")[1]) for part in text.split(", "))
+    assert abs(phi - 0.5) < 0.05
+    assert abs(c - difference(y, 1).mean() * (1 - phi)) < 0.05
+
+
+@pytest.mark.parametrize("model", SIMULATED)
+def test_simulated_series(model):
+    data = simulate(model, 1)
+    y = prepare(data, data.columns[0], "sales")
+    assert len(y) == 100 and (y > 0).all()
+    assert data.equals(simulate(model, 1)) and not data.equals(simulate(model, 2))
+
+
+def test_simulated_app_with_differencing():
+    app = AppTest.from_file(str(ROOT / "app.py"), default_timeout=120).run()
+    app.sidebar.radio[0].set_value("Simulated ARIMA series").run()
+    app.sidebar.selectbox[0].set_value("ARIMA(1,1,0)").run()
+    next(r for r in app.radio if r.label == "Differences (d)").set_value(2).run()
+    app.multiselect[0].set_value(["AR", "MA", "ARMA", "ARIMA"]).run()
+    next(b for b in app.button if b.label == "Compare on validation data").click().run()
+    assert not app.exception and not app.error
+    assert list(app.session_state["arima"]) == ["AR", "MA", "ARMA", "ARIMA"]

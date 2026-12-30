@@ -11,8 +11,9 @@ from statsmodels.tsa.seasonal import seasonal_decompose
 from statsmodels.tsa.stattools import acf
 
 from branding import BANNER, STYLES, NAVY, BLUE
-from forecasting import (ALPHAS, FAMILIES, FORMULAS, MODELS, Settings, backtest, best_alpha, forecast,
-                         future_dates, prepare, scores, ses, smoothing_parameters)
+from forecasting import (ALPHAS, ARIMA_MODELS, FAMILIES, FORMULAS, MODELS, NOTES, SIMULATED, Settings, backtest,
+                         best_alpha, difference, forecast, future_dates, prepare, scores, ses, simulate,
+                         smoothing_parameters)
 
 ROOT = Path(__file__).parent
 st.set_page_config(page_title="TimeSeriesPractice", page_icon="📈", layout="wide")
@@ -27,6 +28,7 @@ EXAMPLES = {
     "Daily demand": ("daily_demand.csv", "365 simulated days of unit sales. Try SARIMAX with the planned promotion flag."),
     "Airline passengers": ("airline_passengers.csv", "The example from the lecture: monthly passengers in thousands, 1949 to 1960."),
 }
+SIMULATION = "Simulated ARIMA series"
 
 
 def chart(actual, predictions=None):
@@ -89,22 +91,23 @@ def seasonal_chart(training, season, freq):
     show(fig, yaxis_title=str(target), xaxis_title="Period in the season", legend=dict(orientation="h", y=1.12))
 
 
-def autocorrelation_chart(training, season):
-    lags = min(season * 2, len(training) // 2, 120)
-    values = acf(training, nlags=lags)[1:]
+def autocorrelation_chart(series, season, height=330):
+    lags = min(max(season * 2, 12), len(series) // 2, 120)
+    values = acf(series, nlags=lags)[1:]
     x = np.arange(1, len(values) + 1)
     colors = ["#D57A00" if lag % season == 0 else BLUE for lag in x]
     fig = go.Figure(go.Bar(x=x, y=values, marker_color=colors, name="Autocorrelation"))
-    bound = 1.96 / np.sqrt(len(training))
+    bound = 1.96 / np.sqrt(len(series))
     for level in (bound, -bound):
         fig.add_hline(y=level, line=dict(color=NAVY, dash="dash", width=1))
-    show(fig, xaxis_title="Lag k", yaxis_title="Correlation of y(t) with y(t−k)")
+    show(fig, height=height, xaxis_title="Lag k", yaxis_title="Autocorrelation",
+         yaxis_range=[min(-0.55, values.min() - 0.05), 1])
 
 
 def decomposition_chart(training, season):
     parts = seasonal_decompose(training, model="additive", period=season)
     fig = make_subplots(rows=4, cols=1, shared_xaxes=True, vertical_spacing=0.04)
-    for row, (name, values) in enumerate({"Observed": training, "Trend": parts.trend, "Season": parts.seasonal,
+    for row, (name, values) in enumerate({"Observed": training, "Trend and cycle": parts.trend, "Season": parts.seasonal,
                                           "Remainder": parts.resid}.items(), 1):
         fig.add_scatter(x=values.index, y=values, name=name, line=dict(color=NAVY if row == 1 else BLUE, width=1.5),
                         row=row, col=1)
@@ -119,12 +122,21 @@ def download(label, frame, filename):
 with st.sidebar:
     st.image(ROOT / "static/urochester-simon-white.svg", width=224)
     st.markdown("### 1 · Choose a series")
-    source = st.radio("Data source", [*EXAMPLES, "Upload CSV or Excel"])
+    source = st.radio("Data source", [*EXAMPLES, SIMULATION, "Upload CSV or Excel"])
     if source in EXAMPLES:
         filename, description = EXAMPLES[source]
         data = pd.read_csv(ROOT / "data" / filename)
         st.caption(description)
         st.download_button("Download example", data.to_csv(index=False), filename)
+    elif source == SIMULATION:
+        kind = st.selectbox("Model", list(SIMULATED), format_func=lambda k: f"{k}: {SIMULATED[k]}")
+        seed = st.number_input("Series number", 1, 1000, 93,
+                               help="Each number gives a different series from the same model. Number 93 shows the typical "
+                                    "patterns clearly. With other numbers, chance can hide them.")
+        data = simulate(kind, seed)
+        st.caption("100 periods from a model on the ARIMA family slides. Look at the autocorrelation, before and after "
+                   "differencing. Which model would you choose?")
+        st.download_button("Download example", data.to_csv(index=False), "simulated_series.csv")
     else:
         file = st.file_uploader("One row per timestamp", type=["csv", "xlsx"])
         if not file:
@@ -149,12 +161,15 @@ with st.sidebar:
     freq = y.index.freqstr
     folds = st.slider("Validation windows", 1, 5, 1,
                       help="One window is the training, validation and test split from the lecture. "
-                           "With more windows, the model is refitted before each one, and the errors are pooled.")
+                           "More windows give temporal cross-validation: the model is refitted before each window, "
+                           "using only past data, and the errors are pooled.")
     limit = min(365, (len(y) - 8) // (folds + 1))
     usual = {"M": 12, "Q": 4}.get(freq[0], 14)
     horizon = st.number_input("Periods per window (h)", 1, limit, min(usual, limit))
     training = y.iloc[:-(folds + 1) * horizon]
     default = {"D": 7, "B": 5, "h": 24, "W": 52, "M": 12, "Q": 4}.get(freq[0], 7)
+    if source == SIMULATION and freq[0] == "W":
+        default = 4  # These series have no season, and 100 weeks are too short for a yearly one.
     season = st.number_input("Periods in a season (m)", 2, 365, min(default, len(training) // 2),
                              help="For weekly patterns in daily data use 7. For annual patterns in monthly data use 12.")
     st.caption("The final test stays hidden while you compare methods. Changing settings clears the results.")
@@ -170,41 +185,70 @@ st.caption("The split follows time: train on the past, validate and test on late
            + (" After each validation window, its data joins the training set." if folds > 1 else ""))
 
 st.subheader("3 · Analyze the series")
-time_tab, season_tab, correlation_tab, parts_tab = st.tabs(
-    ["Time plot", "Seasonal plot", "Autocorrelation", "Decomposition"])
+time_tab, season_tab, correlation_tab, parts_tab, difference_tab = st.tabs(
+    ["Time plot", "Seasonal plot", "Autocorrelation", "Decomposition", "Differencing"])
 with time_tab:
     fig = go.Figure()
     fig.add_scatter(x=training.index, y=training, name="Observed", line=dict(color=NAVY, width=1.5))
     fig.add_scatter(x=training.index, y=training.rolling(season).mean(), name=f"Average of the last {season} periods",
                     line=dict(color="#D57A00", width=2.5))
     show(fig, yaxis_title=str(target), legend=dict(orientation="h", y=1.12))
-    st.caption("Do you see a trend, seasonality or cycles? Seasonality has a fixed and known period. Cycles do not. "
+    st.caption("The values in the order they were observed. Always start here. Do you see a trend, seasonality or cycles? "
+               "Seasonality has a fixed and known period. Cycles do not. "
                "Averaging over a full season cancels the seasonality.")
 with season_tab:
     seasonal_chart(training, season, freq)
-    st.caption("The same data, folded by season: one line per season, with recent seasons darker. "
+    st.caption("The values by period of the season, with a separate line for each season. Recent seasons are darker. "
                "Lines with a similar shape suggest seasonality.")
 with correlation_tab:
     autocorrelation_chart(training, season)
-    st.caption("Can the past help predict the future? Bars outside the dashed lines are significant. "
-               "Orange bars compare each period with the same season before. A trend also raises the correlations.")
+    st.caption("Can the past predict the future? The bar at lag k is the correlation between the values and the values "
+               "k periods before. Bars outside the dashed lines are significantly different from zero. Orange bars compare "
+               "each period with the same period in past seasons.")
+    with st.expander("What does the pattern suggest?"):
+        st.markdown("""
+| Autocorrelation | Model to try |
+|---|---|
+| The bars shrink gradually: the memory fades | AR |
+| The first q bars are high, and the rest are close to zero | MA(q) |
+| A high first bar, and then the bars shrink gradually | ARMA. It is hard to tell from AR by eye |
+| All the bars are high and shrink very slowly: a sign of a trend | ARIMA: take a difference first |
+| The bars rise again around lags m, 2m, … | SARIMA |
+
+These are hints. Compare candidates by AIC and BIC, and by their errors on new data.
+""")
 with parts_tab:
     if len(training) < 2 * season:
         st.info("The decomposition needs at least two full seasons of training data.")
     else:
         decomposition_chart(training, season)
         st.latex(r"y_t = T_t + S_t + R_t")
-        st.caption("Classical decomposition. The trend is an average over a full season. The season is the average of "
+        st.caption("Classical decomposition. T is the trend and the cycle together: the average over a full season, which can "
+                   "go up and down. The season is the average of "
                    "what remains for each period of the season, and the rest is the remainder. Compare the scales.")
 
+with difference_tab:
+    d_shown = st.radio("Differences (d)", [1, 2], horizontal=True)
+    changes = difference(training, d_shown)
+    for column, title, series in zip(st.columns(2), ["Original series, y(t)", f"After {d_shown} difference{'s' * (d_shown > 1)}, y′(t)"],
+                                     [training, changes]):
+        with column:
+            st.markdown(f"**{title}**")
+            show(go.Figure(go.Scatter(x=series.index, y=series, line=dict(color=NAVY, width=1.5))), height=230)
+            autocorrelation_chart(series, season, height=260)
+    st.latex(r"y'_t = y_t - y_{t-1}" if d_shown == 1 else r"y''_t = y'_t - y'_{t-1}")
+    st.caption("With a trend, there is no constant average, and all the bars are high and shrink very slowly. The changes "
+               "from period to period often do have a constant average, so AR, MA or ARMA can fit them. Often d = 1 is enough. "
+               "This tab only shows the data. Set d for the models in step 4.")
+
 st.subheader("4 · Compare methods")
-selected = st.multiselect("Methods", list(MODELS), default=[*FAMILIES["Simple methods"], SES, "Holt-Winters"],
+selected = st.multiselect("Methods", list(MODELS), default=[*FAMILIES["Simple methods"], SES, "Holt-Winters", "ARIMA"],
                           help="In the order of the lecture. The simple methods are also good benchmarks.")
 x = None
 if "SARIMAX" in selected:
     available = [c for c in data.select_dtypes(include="number") if c not in (date, target)]
-    st.caption("Use only predictors available at each forecast origin, such as a planned promotion. Realized future values can make a backtest misleading.")
-    predictors = st.multiselect("SARIMAX predictors", available,
+    st.caption("Use only features whose future values are known when you forecast, such as a planned promotion.")
+    predictors = st.multiselect("SARIMAX features", available,
                                 default=["promotion"] if source == "Daily demand" and "promotion" in available else [])
     if predictors:
         x = data[predictors].copy()
@@ -217,12 +261,15 @@ with st.expander("Methods and formulas"):
         if chosen_names := [name for name in names if name in selected]:
             st.markdown(f"#### {family}")
             for name in chosen_names:
-                st.markdown(f"**{name}** · {MODELS[name]}")
+                st.markdown(f"**{name}** · {MODELS[name]}" + (f"  \n{NOTES[name]}" if name in NOTES else ""))
                 if name in FORMULAS:
                     st.latex(FORMULAS[name])
     st.caption("y: observations. ŷ: forecasts. T: last period in the training set. h: periods ahead. m: periods in a season. "
                "ℓ, b and s: level, trend and season, each updated every period by exponential smoothing. "
                "e: errors. For more than one season ahead, the last season repeats.")
+    if any(name in ARIMA_MODELS for name in selected):
+        st.markdown("**Compared to exponential smoothing** · Some ARIMA models are methods we already know. With c = 0, "
+                    "ARIMA(0,1,0) is the naive method, and ARIMA(0,1,1) with θ1 = α − 1 is simple exponential smoothing.")
 
 alpha = None
 if SES in selected:
@@ -247,19 +294,24 @@ if SES in selected:
             rows = ["y(T)", *[f"y(T−{j})" for j in range(1, 6)]]
             st.dataframe(pd.DataFrame(weights, index=rows).style.format("{:.4f}"), width="stretch")
         st.caption(f"The smallest error is at α = {automatic:.2f}. With α = 1 we get the naive method. "
-                   "With α close to 0, the forecast barely moves. The first forecast is the first observation.")
+                   "With α close to 0, the forecast barely moves. A high best α means that recent values matter most.")
+        st.caption("Choosing α is like hyperparameter tuning, for example of the tree depth. Each prediction uses only past "
+                   "data, so this is close to temporal cross-validation, one step ahead. The first prediction is the first observation.")
 
 with st.expander("Settings for ARIMA and Prophet"):
     def order(labels, defaults):
         return tuple(col.number_input(label, 0, maximum, value)
                      for col, label, value, maximum in zip(st.columns(3), labels, defaults, (4, 2, 4)))
 
-    st.markdown("**ARIMA, SARIMA and SARIMAX**")
+    st.markdown("**The ARIMA family and SARIMAX**")
     regular = order(["Past values (p)", "Differences (d)", "Past errors (q)"], (1, 1, 1))
     seasonal = order(["Seasonal past values (P)", "Seasonal differences (D)", "Seasonal past errors (Q)"], (1, 0, 0))
-    st.caption("P, D and Q apply to SARIMA and SARIMAX. ARIMA ignores them.")
+    constant = st.checkbox("Include the constant c", True,
+                           help="After one difference, c is the average change per period, so the forecast can follow a trend. "
+                                "With two or more differences in total, the app leaves c out.")
+    st.caption("AR uses only p, MA only q, and ARMA uses p and q. ARIMA adds d. P, D and Q apply to SARIMA and SARIMAX.")
     flexibility = st.select_slider("Prophet trend flexibility", [0.001, 0.01, 0.05, 0.1, 0.5], 0.05)
-cfg = Settings(season=season, order=regular, seasonal=seasonal, flexibility=flexibility, alpha=alpha)
+cfg = Settings(season=season, order=regular, seasonal=seasonal, constant=constant, flexibility=flexibility, alpha=alpha)
 signature = (y.to_csv(), None if x is None else x.to_csv(), target, horizon, folds, cfg, tuple(selected))
 if state.get("signature") != signature:
     state.signature = signature
@@ -268,16 +320,22 @@ if state.get("signature") != signature:
     state.future = None
     state.issues = []
     state.parameters = {}
+    state.arima = {}
 
 if st.button("Compare on validation data", type="primary", disabled=not selected):
-    state.runs, state.issues, state.final, state.future, state.parameters = {}, [], None, None, {}
+    state.runs, state.issues, state.final, state.future = {}, [], None, None
+    state.parameters, state.arima = {}, {}
     for name in selected:
         with st.spinner(f"Fitting {name}…"), warnings.catch_warnings(record=True) as notes:
             warnings.simplefilter("ignore", pd.errors.Pandas4Warning)
+            # Routine: statsmodels only reports which values its search started from.
+            warnings.filterwarnings("ignore", message=".*starting.*parameters|.*starting seasonal")
             try:
                 state.runs[name] = backtest(y, horizon, folds, name, cfg, x)
                 if name in FAMILIES["Exponential smoothing"]:
                     state.parameters[name] = smoothing_parameters(training, name, cfg)
+                if name in ARIMA_MODELS:
+                    state.arima[name] = state.runs[name].attrs["arima"]
             except Exception as exc:
                 state.issues.append(f"{name} failed. {exc}")
             state.issues.extend(dict.fromkeys(f"{name} · {note.message}" for note in notes))
@@ -305,6 +363,14 @@ if state.parameters:
                      column_config={"_index": st.column_config.Column("Method", width=240)})
         st.caption("Estimated on the training data. The software keeps the values with the smallest squared errors, "
                    "unless you set α yourself.")
+if state.arima:
+    with st.expander("ARIMA models: AIC, BIC and estimates"):
+        st.dataframe(pd.DataFrame(state.arima.values()).set_index("Model").sort_values("AIC").style.format(
+            {"AIC": "{:.1f}", "BIC": "{:.1f}"}), width="stretch",
+            column_config={"_index": st.column_config.Column("Model", width=240),
+                           "Estimates": st.column_config.Column(width="large")})
+        st.caption("Estimated on the training data. Lower AIC and BIC are better: both reward a good fit and penalize extra terms. "
+                   "Use them only to compare models with the same d and D. Φ and Θ are the seasonal terms.")
 download("Download validation predictions", comparison, "validation.csv")
 
 st.subheader("5 · Final test")
@@ -332,10 +398,10 @@ steps = st.number_input("Future periods", 1, 365, horizon)
 st.caption(f"{test.name} will refit on all {len(y)} observations, including the final test.")
 scenario = None
 if test.name == "SARIMAX":
-    st.markdown("**Future predictor values**")
+    st.markdown("**Future feature values**")
     example = source == "Daily demand"
     st.caption("Edit the promotion plan below. Zero means no promotion." if example else
-               "Enter or paste one row of known predictor values per future date.")
+               "Enter or paste one row of known feature values per future date.")
     plan = pd.DataFrame(0.0 if example else float("nan"), index=future_dates(y, steps), columns=x.columns)
     edited = st.data_editor(plan, disabled=["_index"], width="stretch")
     scenario = pd.concat([x, edited])

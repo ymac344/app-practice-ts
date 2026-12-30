@@ -6,26 +6,44 @@ import pandas as pd
 from statsmodels.tsa.arima.model import ARIMA
 from statsmodels.tsa.holtwinters import ExponentialSmoothing
 
-# Lecture 3 order: simple methods, exponential smoothing, additional models.
+# Lecture 3 order.
 FAMILIES = {
     "Simple methods": ["Mean", "Naive", "Seasonal naive", "Drift"],
     "Exponential smoothing": ["Simple exponential smoothing", "Holt", "Holt with damped trend", "Holt-Winters"],
-    "Additional models": ["ARIMA", "SARIMA", "SARIMAX", "Prophet"],
+    "The ARIMA family": ["AR", "MA", "ARMA", "ARIMA", "SARIMA"],
+    "Time series with features": ["SARIMAX"],
+    "Additional models": ["Prophet"],
 }
+ARIMA_MODELS = [*FAMILIES["The ARIMA family"], "SARIMAX"]
 
 MODELS = {
-    "Mean": "Average all past observations with equal weights.",
-    "Naive": "Repeat the last observation.",
-    "Seasonal naive": "Repeat the last value of the same season.",
-    "Drift": "Extend the line through the first and last observations.",
-    "Simple exponential smoothing": "Average all past observations, with higher weights on recent ones. The forecast is flat.",
-    "Holt": "Add a trend to exponential smoothing.",
-    "Holt with damped trend": "Add a trend that fades over time.",
-    "Holt-Winters": "Add a trend and a season.",
-    "ARIMA": "Combine past values and past errors, after taking differences to remove the trend.",
-    "SARIMA": "Add seasonal terms to ARIMA.",
-    "SARIMAX": "Add external variables, such as a promotion, to SARIMA. The forecast needs their future values.",
-    "Prophet": "Decompose the series into a trend, seasonality and holidays. This app fits the trend and one season, without holidays.",
+    "Mean": "The average of all past values.",
+    "Naive": "Repeats the last value.",
+    "Seasonal naive": "Repeats the last value of the same season.",
+    "Drift": "The last value plus the average change per period: a line through the first and last points.",
+    "Simple exponential smoothing": "Averages past observations, with higher weights on more recent ones. The forecast is flat.",
+    "Holt": "Adds a trend to exponential smoothing.",
+    "Holt with damped trend": "Adds a trend that fades over time.",
+    "Holt-Winters": "Adds a trend and a season.",
+    "AR": "A linear regression on the last p values of the same series. After a jump, the series returns to its average little by little.",
+    "MA": "Uses the last q errors. A surprise affects the next q periods, and then it is gone.",
+    "ARMA": "Past values and past errors together. A surprise has an extra effect in the next period, and then fades little by little.",
+    "ARIMA": "ARMA on the changes: takes d differences to remove the trend, predicts them, and then adds them back up.",
+    "SARIMA": "Adds seasonality to ARIMA: also uses the values of the same season in the past.",
+    "SARIMAX": "A regression on features, such as a promotion. SARIMA models what is left. The forecast needs the future values of the features.",
+    "Prophet": "Decomposes the series into a trend, seasonality and holidays. This app fits the trend and one season, without holidays.",
+}
+
+NOTES = {
+    "Mean": "**Strength:** stable, the noise cancels out. **Limitation:** slow to react; ignores trend and seasonality.",
+    "Naive": "**Strength:** reacts right away. **Limitation:** follows the noise; ignores trend and seasonality.",
+    "Seasonal naive": "**Strength:** captures seasonality. **Limitation:** ignores the trend; repeats an unusual season.",
+    "Drift": "**Strength:** captures a trend. **Limitation:** uses only two points; ignores seasonality.",
+    "AR": "**Use when** high and low periods come in runs, and there is no trend or season.",
+    "MA": "**Use when** one-time events have a short effect, and there is no trend or season.",
+    "ARMA": "**Use when** AR or MA alone needs many terms, and there is no trend or season.",
+    "ARIMA": "**Use when** sales grow or decline over time, without a season.",
+    "SARIMA": "**Use when** the season has a known length, and there are several full seasons of data.",
 }
 
 FORMULAS = {
@@ -37,7 +55,12 @@ FORMULAS = {
     "Holt": r"\hat{y}_{t+h} = \ell_t + h\, b_t",
     "Holt with damped trend": r"\hat{y}_{t+h} = \ell_t + (\phi + \phi^2 + \cdots + \phi^h)\, b_t, \quad 0 < \phi < 1",
     "Holt-Winters": r"\hat{y}_{t+h} = \ell_t + h\, b_t + s_{t+h-m} \quad (h \le m)",
-    "ARIMA": r"y_t = c + \phi_1 y_{t-1} + \cdots + \phi_p y_{t-p} + \theta_1 e_{t-1} + \cdots + \theta_q e_{t-q} + e_t",
+    "AR": r"y_t = c + \phi_1 y_{t-1} + \cdots + \phi_p y_{t-p} + e_t",
+    "MA": r"y_t = c + \theta_1 e_{t-1} + \cdots + \theta_q e_{t-q} + e_t",
+    "ARMA": r"y_t = c + \phi_1 y_{t-1} + \cdots + \phi_p y_{t-p} + \theta_1 e_{t-1} + \cdots + \theta_q e_{t-q} + e_t",
+    "ARIMA": r"y'_t = c + \phi_1 y'_{t-1} + \cdots + \phi_p y'_{t-p} + \theta_1 e_{t-1} + \cdots + \theta_q e_{t-q} + e_t, "
+             r"\quad y'_t = y_t - y_{t-1} \text{ for } d=1",
+    "SARIMAX": r"y_t = \underbrace{\beta_1 x_{1,t} + \cdots + \beta_k x_{k,t}}_{\text{features}} + \underbrace{n_t}_{\text{SARIMA}}",
     "Prophet": r"y(t) = g(t) + s(t) + h(t) + \varepsilon_t",
 }
 
@@ -58,6 +81,7 @@ class Settings:
     window: int = 7
     order: tuple = (1, 1, 1)
     seasonal: tuple = (1, 0, 0)
+    constant: bool = True  # c in the ARIMA equations
     flexibility: float = 0.05
     alpha: float | None = None  # None: keep the value with the smallest squared errors
 
@@ -170,6 +194,110 @@ def arimax_inputs(x, history, dates):
     return train, aligned.iloc[len(history):]
 
 
+def arima_orders(name, cfg):
+    """Regular and seasonal orders. The simpler members of the family set some of them to zero."""
+    p, d, q = cfg.order
+    if name in ("AR", "ARMA") and not p:
+        raise ValueError("Set p to at least 1.")
+    if name in ("MA", "ARMA") and not q:
+        raise ValueError("Set q to at least 1.")
+    if name == "SARIMA" and not any(cfg.seasonal):
+        raise ValueError("Choose a seasonal term or use ARIMA.")
+    order = {"AR": (p, 0, 0), "MA": (0, 0, q), "ARMA": (p, 0, q)}.get(name, (p, d, q))
+    seasonal = cfg.seasonal if name in ("SARIMA", "SARIMAX") else (0, 0, 0)
+    return order, seasonal
+
+
+def arima_label(name, cfg):
+    (p, d, q), seasonal = arima_orders(name, cfg)
+    inside = {"AR": f"{p}", "MA": f"{q}", "ARMA": f"{p},{q}"}.get(name, f"{p},{d},{q}")
+    return f"{name}({inside})" + ("({},{},{})".format(*seasonal) + f", m={cfg.season}" if any(seasonal) else "")
+
+
+def arima_fit(y, name, cfg, train_x=None):
+    order, seasonal = arima_orders(name, cfg)
+    s = cfg.season
+    if any(seasonal):
+        ar, diff, ma = seasonal
+        if len(y) < 2 * s:
+            raise ValueError("Use at least two full seasons in the first training window.")
+        if (max(ar, ma) + diff) * s > 120:
+            raise ValueError("Reduce the seasonal order or use Prophet for long cycles.")
+    # After one difference, a constant is a linear trend in the original series.
+    # With two or more, a constant would give a quadratic trend, so leave it out.
+    differences = order[1] + seasonal[1]
+    trend = {0: "c", 1: "t"}.get(differences, "n") if cfg.constant else "n"
+    return ARIMA(y, exog=train_x, order=order, seasonal_order=(*seasonal, s) if any(seasonal) else (0, 0, 0, 0),
+                 trend=trend).fit(low_memory=True, method_kwargs={"maxiter": 200})
+
+
+def arima_summary(fit, name, cfg, features=()):
+    """AIC, BIC and the estimates in the lecture's notation."""
+    _, seasonal = arima_orders(name, cfg)
+    params = np.asarray(fit.params)
+    groups = [("φ", fit.arparams), ("θ", fit.maparams), ("Φ", fit.seasonalarparams), ("Θ", fit.seasonalmaparams)]
+    trend_terms = len(params) - len(features) - sum(len(v) for _, v in groups) - 1  # The last one is the variance.
+    parts = []
+    if trend_terms:
+        # statsmodels reports the average (or the slope); the lecture's c is the intercept of the equation.
+        c = params[0] * (1 - fit.arparams.sum()) * (1 - fit.seasonalarparams.sum())
+        parts.append(f"c = {c * (cfg.season if seasonal[1] else 1):.2f}")
+    parts += [f"{symbol}{i} = {value:.2f}" for symbol, values in groups for i, value in enumerate(values, 1)]
+    parts += [f"β({name}) = {value:.2f}" for name, value in zip(features, params[trend_terms:])]
+    return {"Model": arima_label(name, cfg), "AIC": fit.aic, "BIC": fit.bic, "Estimates": ", ".join(parts)}
+
+
+def difference(y, d):
+    """The series after d differences."""
+    for _ in range(d):
+        y = y.diff().iloc[1:]
+    return y
+
+
+SIMULATED = {
+    "AR(1)": "φ1 = 0.8",
+    "MA(2)": "θ1 = θ2 = 0.8",
+    "ARMA(1,1)": "φ1 = 0.7, θ1 = 0.8",
+    "ARIMA(1,1,0)": "φ1 = 0.5, c > 0",
+    "SARIMA": "season of 12 months",
+}
+
+
+def simulate(model, seed, n=100):
+    """One series from a model on the lecture's ARIMA family slides, with the same parameters."""
+    rng = np.random.default_rng(seed)
+
+    def arma(ar, ma, size, burn=200):
+        e = rng.normal(size=size + burn)
+        values = np.zeros(size + burn)
+        for t in range(size + burn):
+            values[t] = (e[t] + sum(c * values[t - i] for i, c in enumerate(ar, 1) if t >= i)
+                         + sum(c * e[t - i] for i, c in enumerate(ma, 1) if t >= i))
+        return values[-size:]
+
+    if model == "SARIMA":  # (0,1,1)(0,1,1) with m = 12
+        a, b = -0.4, -0.6
+        e = rng.normal(size=n + 13)
+        values = np.zeros(n + 13)
+        start = np.arange(13)
+        values[:13] = 8 * np.sin(2 * np.pi * start / 12) + 0.35 * start
+        for t in range(13, n + 13):
+            values[t] = (values[t - 1] + values[t - 12] - values[t - 13]
+                         + e[t] + a * e[t - 1] + b * e[t - 12] + a * b * e[t - 13])
+        values = values[-n:]
+        name, dates = "month", pd.date_range("2018-01-01", periods=n, freq="MS")
+    else:
+        if model == "ARIMA(1,1,0)":
+            values = np.cumsum(0.35 + arma([0.5], [], n))
+        else:
+            values = arma(*{"AR(1)": ([0.8], []), "MA(2)": ([], [0.8, 0.8]), "ARMA(1,1)": ([0.7], [0.8])}[model], n)
+        name, dates = "week", pd.date_range("2025-01-06", periods=n, freq="W-MON")
+    # Scaling and shifting keep the pattern and make the values look like sales.
+    sales = 100 + 5 * values
+    sales += max(0, 10 - sales.min())
+    return pd.DataFrame({name: dates.strftime("%Y-%m-%d"), "sales": sales.round(1)})
+
+
 def forecast(y, n, name, cfg, x=None):
     dates = future_dates(y, n)
     s = cfg.season
@@ -192,27 +320,21 @@ def forecast(y, n, name, cfg, x=None):
         result = np.repeat(ses(y, [alpha])[0], n)
     elif name in ("Holt", "Holt with damped trend", "Holt-Winters"):
         result = smoothing_fit(y, name, s).forecast(n)
-    elif name in ("ARIMA", "SARIMA", "SARIMAX"):
+    elif name in ARIMA_MODELS:
         train_x, future_x = arimax_inputs(x, y.index, dates) if name == "SARIMAX" else (None, None)
-        seasonal = (0, 0, 0, 0)
-        if name == "SARIMA" and not any(cfg.seasonal):
-            raise ValueError("Choose a seasonal term or use ARIMA.")
-        if name != "ARIMA" and any(cfg.seasonal):
-            ar, diff, ma = cfg.seasonal
-            if len(y) < 2 * s:
-                raise ValueError("Use at least two full seasons in the first training window.")
-            if (max(ar, ma) + diff) * s > 120:
-                raise ValueError("Reduce the seasonal order or use Prophet for long cycles.")
-            seasonal = (*cfg.seasonal, s)
-        model = ARIMA(y, exog=train_x, order=cfg.order, seasonal_order=seasonal).fit(low_memory=True)
-        result = model.forecast(n, exog=future_x)
+        fit = arima_fit(y, name, cfg, train_x)
+        result = fit.forecast(n, exog=future_x)
+        summary = arima_summary(fit, name, cfg, () if train_x is None else train_x.columns)
     elif name == "Prophet":
         result = prophet_fit(y, dates, cfg)
     else:
         result = recursive(y, n, name, cfg.window)
     if not np.isfinite(result).all():
         raise ValueError("Non-finite forecast. Try simpler settings.")
-    return pd.Series(np.asarray(result), index=dates, name=name)
+    output = pd.Series(np.asarray(result), index=dates, name=name)
+    if name in ARIMA_MODELS:
+        output.attrs["arima"] = summary
+    return output
 
 
 def backtest(y, horizon, folds, name, cfg, x=None):
@@ -222,7 +344,9 @@ def backtest(y, horizon, folds, name, cfg, x=None):
     for i in range(folds, 0, -1):
         end = len(y) - (i + 1) * horizon
         predictions.append(forecast(y.iloc[:end], horizon, name, cfg, x))
-    return pd.concat(predictions)
+    result = pd.concat(predictions)
+    result.attrs = predictions[0].attrs  # The ARIMA summary of the first training window.
+    return result
 
 
 def scores(actual, prediction):

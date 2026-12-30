@@ -6,10 +6,10 @@ The app follows the time series section of Lecture 3, with the same methods, nam
 
 ## First exercise
 
-1. **Choose a series.** Start with **Daily demand**, a [synthetic year of sales](data/daily_demand.csv), or **Airline passengers**, the [monthly series](data/airline_passengers.csv) shown in the lecture.
+1. **Choose a series.** Start with **Daily demand**, a [synthetic year of sales](data/daily_demand.csv), or **Airline passengers**, the [monthly series](data/airline_passengers.csv) shown in the lecture. **Simulated ARIMA series** draws series from the models on the ARIMA family slides.
 2. **Split the data.** Keep one validation window and the suggested season (m = 7 for daily data, 12 for monthly data).
-3. **Analyze the series.** Look at the time plot, the seasonal plot, the autocorrelation and the decomposition. Is there a trend? Is there a season?
-4. **Compare methods.** Start with the four simple methods, exponential smoothing and Holt-Winters. Open **Exponential smoothing: which α?** to see how α changes the errors and the weights. Choose **Compare on validation data**. Does any method beat the best simple one?
+3. **Analyze the series.** Look at the time plot, the seasonal plot, the autocorrelation and the decomposition. Is there a trend? Is there a season? **Differencing** shows the series and its autocorrelation before and after taking differences.
+4. **Compare methods.** Start with the four simple methods, exponential smoothing, Holt-Winters and ARIMA. Open **Exponential smoothing: which α?** to see how α changes the errors and the weights. Choose **Compare on validation data**. Does any method beat the best simple one? For ARIMA models, compare candidates by AIC and BIC too.
 5. **Final test.** Pick one method and **Reveal final test**. Is the error similar to the validation error? After seeing this window, treat further experiments on the same data as exploratory.
 6. **Forecast the future.** The method is refitted on all observed data. Download the forecasts before refreshing. Results live in the Streamlit session.
 
@@ -17,7 +17,7 @@ The app follows the time series section of Lecture 3, with the same methods, nam
 
 Upload CSV or XLSX with one series, unique regular timestamps and a finite numeric target. Use ISO dates or Excel dates. The app sorts timestamps, normalizes them to UTC and rejects gaps or duplicates. Aggregate transactions into regular periods first. Only SARIMAX uses additional columns. All other methods use dates and target history.
 
-By default, the last H periods are the final test and the H periods before them are the validation set, as in the lecture. Optionally, use up to five validation windows (rolling validation, which goes beyond the lecture). With K windows, the first fit uses all but the final (K + 1) × H observations, and each new fit adds the previous H actual observations to training. Scores pool all validation dates. MAE and RMSE are in target units. Bias is forecast minus observed, averaged across dates.
+By default, the last H periods are the final test and the H periods before them are the validation set, as in the lecture. Optionally, use up to five validation windows (temporal cross-validation). With K windows, the first fit uses all but the final (K + 1) × H observations, and each new fit adds the previous H actual observations to training. Scores pool all validation dates. MAE and RMSE are in target units. Bias is forecast minus observed, averaged across dates.
 
 Each validation forecast covers H periods from one origin, so methods such as the mean, naive and exponential smoothing give a flat line. In a spreadsheet exercise that forecasts one period ahead every week, the errors will differ.
 
@@ -25,9 +25,15 @@ Each validation forecast covers H periods from one origin, so methods such as th
 
 - **Simple methods** are the mean of all history, naive, seasonal naive and drift.
 - **Exponential smoothing** includes simple exponential smoothing (SES), Holt, Holt with damped trend and additive Holt-Winters. SES starts from the first observation. Its α is either the value from 0.01 to 1 with the smallest squared one-period-ahead errors on the training data, or a value you set. The other methods estimate their parameters the same way, with statsmodels.
-- **ARIMA and SARIMA** expose p, d, q and seasonal P, D, Q. The seasonal period comes from the sidebar. For a weekly cycle in daily data, try (1,1,1) with seasonal (1,0,0,7).
-- **SARIMAX** adds external variables to SARIMA, using the same controls. Set P, D and Q to 0 for a model without seasonal terms. Select numeric predictors available in advance at every forecast origin. Try comparing SARIMA with SARIMAX using the example promotion schedule. Validation uses recorded predictor values for each forecast date, so selecting information unavailable at the time leaks future information. For future forecasts, enter or paste planned values into the dated grid. The example starts with no promotions. Change a few entries to 1 and rerun to explore a different scenario.
+- **The ARIMA family** is built in steps, as in the lecture: AR(p), MA(q), ARMA(p,q), ARIMA(p,d,q) and SARIMA. All of them share the same p, d and q controls, and each uses only its own terms. SARIMA adds P, D and Q, with the seasonal period from the sidebar. For a weekly cycle in daily data, try (1,1,1) with seasonal (1,0,0,7).
+- **The constant c** is included by default, as in the lecture's equations. After one difference it is the average change per period, so the forecast can follow a trend. With two or more differences in total, it is left out. With c = 0, ARIMA(0,1,0) is the naive method and ARIMA(0,1,1) is simple exponential smoothing with θ1 = α − 1.
+- **AIC, BIC and the estimates** come from the first training window. Compare AIC and BIC only between models with the same d and D.
+- **SARIMAX** adds features to SARIMA, using the same controls. Set P, D and Q to 0 for a model without seasonal terms. Select numeric features whose future values are known at every forecast origin. Try comparing SARIMA with SARIMAX using the example promotion schedule. Validation uses the recorded feature values for each forecast date, so selecting information unavailable at the time leaks future information. For future forecasts, enter or paste planned values into the dated grid. The example starts with no promotions. Change a few entries to 1 and rerun to explore a different scenario.
 - **Prophet** fits a piecewise linear trend with adjustable changepoint prior scale. Fourier regressors encode the chosen cycle in observation steps, including monthly or business-day data. Automatic calendar seasonalities and holidays are disabled.
+
+### Simulated ARIMA series
+
+These series use the models and parameters of the lecture's ARIMA family slides: AR(1), MA(2), ARMA(1,1), ARIMA(1,1,0) and SARIMA with a season of 12 months. Each has 100 periods. The series number sets the random draw, so everyone who enters the same number sees the same series. The default, 93, was chosen because it shows the typical patterns clearly. They are not the exact series in the figures.
 
 ### Retained code
 
