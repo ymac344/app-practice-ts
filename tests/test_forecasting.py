@@ -82,6 +82,7 @@ def test_choices_survive_a_visit_to_other_stages():
     for label in CONTINUE:
         click(app, label)
     app.multiselect(key="methods").set_value(["Mean", "AR"]).run()
+    app.radio(key="arima_choice").set_value("Set them myself").run()
     next(n for n in app.number_input if n.label == "Past values (p)").set_value(3).run()
     click(app, "Compare on validation data")
     for number in (1, 2, 3, 4):
@@ -374,8 +375,7 @@ def test_automatic_settings_app():
     for label in CONTINUE:
         click(app, label)
     app.multiselect(key="methods").set_value(["Naive", "ARIMA", "SARIMA", "Prophet"]).run()
-    app.radio(key="arima_choice").set_value("Automatic").run()
-    app.radio(key="prophet_choice").set_value("Automatic").run()
+    assert app.radio(key="arima_choice").value == app.radio(key="prophet_choice").value == "Automatic"
     click(app, "Compare on validation data")
     state = app.session_state
     y, horizon = state["series"].y, state["split"].horizon
@@ -406,3 +406,15 @@ def test_frequency_question_mark(monkeypatch, freq, text):
     app = start()
     assert not app.exception and not app.error
     assert any(text in m.help for m in app.markdown if m.help)
+
+
+def test_automatic_settings_fall_back_on_short_data(monkeypatch):
+    frame = pd.DataFrame({"day": pd.date_range("2026-01-01", periods=44), "sales": np.arange(44) % 7 + 50.0})
+    monkeypatch.setattr(pd, "read_csv", lambda *args, **kwargs: frame)
+    app = start()
+    for label in CONTINUE:
+        click(app, label)
+    app.multiselect(key="methods").set_value(["Prophet"]).run()
+    click(app, "Compare on validation data")
+    assert "Prophet" in app.session_state["runs"] and not app.session_state["tuned"]
+    assert any("used the default ones" in w.value for w in app.warning)

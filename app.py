@@ -721,14 +721,14 @@ def compare_page():
             st.caption("Choosing α is like hyperparameter tuning, for example of the tree depth. Each prediction uses only past "
                        "data, so this is close to temporal cross-validation, one step ahead. The first prediction is the first observation.")
 
-    with st.expander("Settings for ARIMA and Prophet: by hand or automatic"):
+    with st.expander("Settings for ARIMA and Prophet: automatic or by hand"):
         def order(labels, defaults):
             return tuple(keep(col.number_input, label, 0, ORDERS[label][0], key=label, default=value, help=ORDERS[label][1])
                          for col, label, value in zip(st.columns(3), labels, defaults))
 
         manual, automatic = "Set them myself", "Automatic"
         st.markdown("**The ARIMA family and SARIMAX**")
-        auto_arima = keep(st.radio, "Choose p, d, q and P, D, Q", [manual, automatic], key="arima_choice", default=manual,
+        auto_arima = keep(st.radio, "Choose p, d, q and P, D, Q", [automatic, manual], key="arima_choice", default=automatic,
                           horizontal=True, help=HELP["auto_arima"]) == automatic
         regular, seasonal = (1, 1, 1), (1, 0, 0)
         if auto_arima:
@@ -741,8 +741,8 @@ def compare_page():
                                     "With two or more differences in total, the app leaves c out.")
         st.caption("AR uses only p, MA only q, and ARMA uses p and q. ARIMA adds d. P, D and Q apply to SARIMA and SARIMAX.")
         st.markdown("**Prophet**")
-        auto_prophet = keep(st.radio, "Choose the trend flexibility", ["Set it myself", automatic], key="prophet_choice",
-                            default="Set it myself", horizontal=True, help=HELP["auto_prophet"]) == automatic
+        auto_prophet = keep(st.radio, "Choose the trend flexibility", [automatic, "Set it myself"], key="prophet_choice",
+                            default=automatic, horizontal=True, help=HELP["auto_prophet"]) == automatic
         flexibility = 0.05
         if auto_prophet:
             st.caption("The app chooses it by forecasting later parts of the training data. It shows the value with the results.")
@@ -767,7 +767,10 @@ def compare_page():
                 warnings.filterwarnings("ignore", message=".*starting.*parameters|.*starting seasonal")
                 try:
                     if auto_arima and name in ARIMA_MODELS or auto_prophet and name == "Prophet":
-                        state.tuned[name] = tune(training, name, cfg, horizon, x if name == "SARIMAX" else None)
+                        try:
+                            state.tuned[name] = tune(training, name, cfg, horizon, x if name == "SARIMAX" else None)
+                        except ValueError as exc:  # Continue with the default settings.
+                            state.issues.append(f"No automatic settings for {name}, so the app used the default ones. {exc}")
                     state.runs[name] = backtest(y, horizon, folds, name, settings_for(name), x)
                     if name in FAMILIES["Exponential smoothing"]:
                         state.parameters[name] = smoothing_parameters(training, name, cfg)
