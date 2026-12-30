@@ -6,6 +6,7 @@ import pandas as pd
 import pytest
 from streamlit.testing.v1 import AppTest
 
+from export import new_session_id, workbook
 from forecasting import (FAMILIES, FORMULAS, HIDDEN_MODELS, MODELS, NOTES, SIMULATED, Settings, arima_fit, arima_label, backtest,
                          best_alpha, binary_columns, combine, default_target, difference, fill_zeros,
                          forecast, missing_dates, prepare, scores, ses, simulate, smoothing_parameters,
@@ -499,3 +500,68 @@ def test_about_the_app():
     text = " ".join(m.value for m in [*about.markdown, *about.caption])
     assert "https://practice-ml.streamlit.app/" in text and "MIT License" in text
     assert "(https://github.com/ymac344/-App-TimeSeriesPractice)" in text
+
+
+def exported(app):
+    """The sheets of the file that the export button would download."""
+    captured = {}
+    with pytest.MonkeyPatch.context() as patch:
+        import streamlit as st
+        original = st.delta_generator.DeltaGenerator.download_button
+
+        def spy(self, label, data, file_name=None, *args, **kwargs):
+            if label == "Export results":
+                captured.update(data=data, name=file_name, disabled=kwargs["disabled"])
+            return original(self, label, data, file_name, *args, **kwargs)
+
+        patch.setattr(st.delta_generator.DeltaGenerator, "download_button", spy)
+        app.run()
+    assert not app.exception
+    captured["sheets"] = None if captured["disabled"] else pd.read_excel(io.BytesIO(captured["data"]()), sheet_name=None)
+    return captured
+
+
+def test_export():
+    app = start("E-retailer sales (Lecture 3)")
+    assert exported(app)["disabled"]
+    session = app.session_state["session_id"], app.session_state["session_started"]
+    for label in CONTINUE:
+        click(app, label)
+    choose(app, ["Naive", "Holt", "ARIMA", "SARIMAX", "Prophet"])
+    app.radio(key="ARIMA choice").set_value("Set them myself").run()
+    click(app, "Compare on validation data")
+    file = exported(app)
+    basic = ["Session", "Split", "Methods", "Validation scores", "Validation forecasts"]
+    assert list(file["sheets"]) == basic
+    assert file["name"] == f"timeseriespractice-results-{session[0]}.xlsx"
+    fields = file["sheets"]["Session"].set_index("Field").Value
+    assert list(fields.index) == ["App", "Session ID", "Session started", "Exported at", "Dataset"]
+    assert (fields["Session ID"], fields["Session started"]) == session
+    assert "US Eastern Time (E" in fields["Exported at"] and "sku = 25" in fields["Dataset"]
+    methods = file["sheets"]["Methods"].set_index("Method")
+    assert methods.Settings.tolist() == ["No parameters", "Automatic", "Set by hand", "Automatic", "Automatic"]
+    assert methods.Model["ARIMA"] == "ARIMA(1,1,1)" and methods.Features["SARIMAX"] == "feat_main_page"
+    table = file["sheets"]["Validation scores"].set_index("Method")
+    assert table.MAE["Naive"] == pytest.approx(545)
+    for label in ["Continue to the final test", "Reveal final test", "Continue to the forecast"]:
+        click(app, label)
+    sheets = exported(app)["sheets"]
+    assert list(sheets) == [*basic, "Final test scores", "Final test forecasts"]
+    assert len(sheets["Final test forecasts"]) == 14
+    # A new series keeps the session, but its results start again.
+    stage(app, 1).radio(key="source").set_value("Airline passengers").run()
+    assert exported(app)["disabled"]
+    for label in [*CONTINUE, "Compare on validation data", "Continue to the final test", "Reveal final test",
+                  "Continue to the forecast", "Forecast future periods"]:
+        click(app, label)
+    sheets = exported(app)["sheets"]
+    assert sheets["Session"].Value[1] == session[0] and len(sheets["Future forecast"]) == 12
+    assert start().session_state["session_id"] != session[0]
+
+
+def test_export_keeps_text_as_text():
+    from openpyxl import load_workbook
+    book = load_workbook(io.BytesIO(workbook({"A": pd.DataFrame({"=1+1": ["=HYPERLINK(1)", "a\x07b"], "n": [1.5, None]})})))
+    assert [c.data_type for c in book["A"]["A"]] == ["s"] * 3 and book["A"]["A3"].value == "ab"
+    assert book["A"]["B3"].value is None
+    assert len({new_session_id() for _ in range(1000)}) == 1000

@@ -21,6 +21,17 @@ As in [MLPractice](https://practice-ml.streamlit.app/), the sidebar lists the st
 
 Question marks explain the abbreviations on each screen, such as W-MON, MAE, AIC and p, d, q.
 
+## Export the results
+
+**Export results** in the left menu downloads one Excel file, at any point after the first comparison. It has these sheets:
+
+- **Session:** the app, a session ID, when the session started, when the file was exported (US Eastern time) and the dataset
+- **Split** and **Methods:** the settings, the model of each method and its parameters
+- **Validation scores** and **Validation forecasts**
+- **Final test scores**, **Final test forecasts** and **Future forecast**, if you completed those steps
+
+The session ID is random and has no personal data. It stays the same in every export until the page is refreshed, which starts a new session and clears the results.
+
 ## Data and evaluation
 
 Upload CSV or XLSX with regular timestamps and a finite numeric target. Use ISO dates or Excel dates. For XLSX, the app reads the first sheet. The app sorts timestamps and normalizes them to UTC.

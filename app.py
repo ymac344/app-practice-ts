@@ -14,6 +14,7 @@ from statsmodels.tsa.seasonal import seasonal_decompose
 from statsmodels.tsa.stattools import acf
 
 from branding import BANNER, STYLES, NAVY, BLUE
+from export import eastern_time, new_session_id, workbook
 from forecasting import (ALPHAS, ARIMA_MODELS, FAMILIES, FLEXIBILITIES, FORMULAS, MODELS, NOTES, SIMULATED, SMOOTHING, Settings, backtest,
                          best_alpha, binary_columns, combine, default_target, difference, fill_zeros, forecast,
                          future_dates, missing_dates, prepare, scores, ses, simulate, smoothing_parameters,
@@ -427,6 +428,84 @@ def settings_for(name):
 
 def download(label, frame, filename):
     st.download_button(label, frame.to_csv(), filename, "text/csv", on_click="ignore")
+
+
+def with_dates(frame):
+    """The dates of a table as its first column."""
+    return frame.rename_axis("Date").reset_index()
+
+
+def results_sheets():
+    """The tables of the export: the session, the settings and the results so far."""
+    y, (folds, horizon, season) = state.series.y, state.split
+    dataset = state.series.label
+    fields = lambda rows: pd.DataFrame(rows, columns=["Field", "Value"])
+    sheets = {
+        "Session": fields([("App", "TimeSeriesPractice"), ("Session ID", state.session_id),
+                           ("Session started", state.session_started), ("Exported at", None), ("Dataset", dataset)]),
+        "Split": fields([
+            ("Forecast target", state.series.target), ("First date", y.index[0]), ("Last date", y.index[-1]),
+            ("Frequency", y.index.freqstr), ("Periods", len(y)), ("Training periods", len(training_data())),
+            ("Validation windows", folds), ("Periods per window and in the final test (h)", horizon),
+            ("Periods in a season (m)", season)]),
+    }
+    methods = []
+    for name, (cfg, automatic) in state.setup.signature[0]:
+        if name not in state.runs:
+            continue
+        row = {"Method": name, "Settings": "No parameters", "Model": name}
+        if name in state.tuned or name == SES and cfg.alpha is None or name in SMOOTHING and cfg.smoothing is None:
+            row["Settings"] = "Automatic"
+        elif automatic:
+            row["Settings"] = "Default (no automatic settings found)"
+        elif name == SES or name in SMOOTHING or name in ARIMA_MODELS or name == "Prophet":
+            row["Settings"] = "Set by hand"
+        if name in state.parameters:
+            row["Parameters"] = ", ".join(f"{label} = {value:.3f}" for label, value in state.parameters[name].items())
+        elif name in state.arima:
+            found = state.arima[name]
+            row |= {"Model": found["Model"], "Parameters": found["Estimates"], "AIC": found["AIC"], "BIC": found["BIC"]}
+        elif name == "Prophet":
+            row["Parameters"] = f"trend flexibility = {settings_for(name).flexibility:g}"
+        if name == "SARIMAX":
+            row["Features"] = ", ".join(map(str, state.setup.x.columns))
+        methods.append(row)
+    sheets["Methods"] = pd.DataFrame(methods)
+    sheets["Validation scores"] = validation_table().rename_axis("Method").reset_index()
+    validation = y.loc[next(iter(state.runs.values())).index]
+    forecasts = with_dates(pd.DataFrame({"Observed": validation, **state.runs}))
+    forecasts.insert(0, "Window", [i + 1 for i in range(folds) for _ in range(horizon)])
+    sheets["Validation forecasts"] = forecasts
+    if state.final is not None:
+        test = state.final
+        sheets["Final test scores"] = pd.DataFrame([{"Method": test.name, **scores(y, test)}])
+        actual = y.loc[test.index]
+        sheets["Final test forecasts"] = with_dates(pd.DataFrame({"Observed": actual, test.name: test, "Error": test - actual}))
+    if state.future is not None:
+        future = state.future.to_frame()
+        if state.future.name == "SARIMAX" and state.plan is not None:
+            future = future.join(state.plan)  # The feature values that the student planned.
+        sheets["Future forecast"] = with_dates(future)
+    return sheets
+
+
+def export_button(place):
+    """Download the results so far. The file is built only when the student clicks."""
+    ready = bool(state.runs)
+    sheets = results_sheets() if ready else {}
+
+    def build():
+        session = sheets["Session"].copy()
+        session.loc[session.Field == "Exported at", "Value"] = eastern_time()
+        return workbook({**sheets, "Session": session})
+
+    place.download_button(
+        "Export results", build if ready else b"", f"timeseriespractice-results-{state.session_id}.xlsx",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", key="export", on_click="ignore",
+        icon=":material/download:", width="stretch", disabled=not ready,
+        help=("An Excel file with your settings, scores and forecasts so far. " if ready else
+              "Available after you compare methods in step 4. ")
+        + f"Your session ID is {state.session_id}. Refreshing the page starts a new session and clears the results.")
 
 
 def keep(widget, label, *args, key, default, **options):
@@ -1051,6 +1130,8 @@ def future_page():
 
 for name, value in {"reached": 0, "series_id": None, "series": None, "split": None, "setup": None}.items():
     state.setdefault(name, value)
+if "session_id" not in state:
+    state.session_id, state.session_started = new_session_id(), eastern_time()
 if "runs" not in state:
     clear_results()
 if "next_stage" in state:
@@ -1069,6 +1150,7 @@ with st.sidebar:
     stage = st.radio("Stages", available, key="stage", label_visibility="collapsed",
                      format_func=lambda name: name + (" ✓" if STAGES.index(name) < done else ""))
     summary = st.empty()
+    export_place = st.empty()
     with st.expander("About the app", icon=":material/info:", key="app_about"):
         st.markdown("**TimeSeriesPractice**")
         st.caption("An interactive lab for exploring time series and comparing forecasting methods. "
@@ -1097,6 +1179,7 @@ if state.series:
         text += (f"  \n**Split:** {len(training_data())} training, {f'{folds} × ' if folds > 1 else ''}{horizon} validation, "
                  f"{horizon} test  \n**Season:** m = {season}")
     summary.caption(text, help=HELP["season"] if state.split else None)
+export_button(export_place)
 if entered:
     # Streamlit keeps the scroll position, so a new stage could open in the middle.
     st.html(f"""<script>/* {stage} */ document.querySelector('[data-testid="stMain"]')?.scrollTo(0, 0)</script>""",
