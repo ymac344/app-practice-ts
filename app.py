@@ -519,7 +519,13 @@ def analysis_page():
             st.latex(r"y_t = T_t + S_t + R_t")
             st.caption("Classical decomposition. T is the trend and the cycle together: the average over a full season, which can "
                        "go up and down. The season is the average of "
-                       "what remains for each period of the season, and the rest is the remainder. Compare the scales.")
+                       "what remains for each period of the season, and the rest is the remainder. Compare the scales. "
+                       "The average needs data on both sides, so the trend is missing at the two ends.")
+            st.markdown("**Reference:** Hyndman and Athanasopoulos, *Forecasting: Principles and Practice*, 3rd edition, "
+                        "[Section 3.4, Classical decomposition](https://otexts.com/fpp3/classical-decomposition.html). "
+                        "It gives the steps that the app follows (the additive version).  \n"
+                        "**Software:** [seasonal_decompose](https://www.statsmodels.org/stable/generated/"
+                        "statsmodels.tsa.seasonal.seasonal_decompose.html) in the Python package statsmodels.")
 
     with difference_tab:
         d_shown = keep(st.radio, "Differences (d)", [1, 2], key="differences", default=1, horizontal=True)
