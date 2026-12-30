@@ -87,7 +87,7 @@ h2, h3 {letter-spacing:-.025em}
 # A decorative fitted curve and points over interlocking chevrons.
 BANNER = """
 <div class="mp-banner">
-  <div><h1>TimeSeriesPractice</h1><p>Explore demand, compare forecasts, and plan ahead.</p></div>
+  <div><h1>Time Series Workflow</h1><p>Explore demand, compare forecasts, and plan ahead.</p></div>
   <span aria-hidden="true"></span>
 </div>
 """
