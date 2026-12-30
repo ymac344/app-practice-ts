@@ -1,3 +1,4 @@
+import io
 from pathlib import Path
 
 import numpy as np
@@ -6,7 +7,7 @@ import pytest
 from streamlit.testing.v1 import AppTest
 
 from forecasting import (FAMILIES, FORMULAS, HIDDEN_MODELS, MODELS, NOTES, SIMULATED, Settings, arima_label, backtest,
-                         best_alpha, difference, forecast, prepare, ses, simulate, smoothing_parameters)
+                         best_alpha, combine, default_target, difference, forecast, prepare, ses, simulate, smoothing_parameters)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -165,4 +166,44 @@ def test_upload_example_columns():
     app = AppTest.from_file(str(ROOT / "app.py"), default_timeout=120).run()
     app.sidebar.radio[0].set_value("Upload CSV or Excel").run()
     assert not app.exception and not app.error
-    assert app.sidebar.code[0].value.startswith("date,sales,promotion")
+    assert app.sidebar.code[0].value.startswith("date,product,sales,promo")
+
+
+def products():
+    dates = pd.date_range("2026-01-05", periods=40, freq="W-MON")
+    return pd.concat([pd.DataFrame({"week": dates, "sku": sku, "sales": sku * 10 + np.arange(40) % 4,
+                                    "price": float(sku), "featured": np.arange(40) % 2 == 0}) for sku in (1, 2, 3)])
+
+
+def test_combine_rows():
+    data = products()
+    assert default_target(data, "week") == "sales"
+    example = pd.read_csv(io.StringIO("date,store,sales\n2027-01-04,1,120\n2027-01-04,2,80\n2027-01-11,1,135\n2027-01-11,2,84"))
+    assert default_target(example, "date") == "sales"
+    total = combine(data, "week", "sales")
+    assert len(total) == 40 and total["sales"].sum() == data["sales"].sum()
+    assert (total["price"] == 2).all() and total["featured"].tolist()[:2] == [1, 0]
+    one = data[data["sku"] == 2]
+    np.testing.assert_equal(prepare(combine(one, "week", "sales"), "week", "sales").values, one["sales"].values)
+    data.iloc[0, 2] = -1
+    with pytest.raises(ValueError, match="missing or invalid"):  # A missing value must not count as zero.
+        combine(data.assign(sales=data["sales"].where(data["sales"] >= 0)), "week", "sales")
+
+
+def test_filter_app(monkeypatch):
+    monkeypatch.setattr(pd, "read_csv", lambda *args, **kwargs: products())
+    app = AppTest.from_file(str(ROOT / "app.py"), default_timeout=120).run()
+    box = lambda label: next(b for b in app.sidebar.selectbox if b.label == label)
+    assert any("120 rows were combined into 40 dates" in c.value for c in app.sidebar.caption)
+    box("Filter by (optional)").set_value("sku").run()
+    box("Value of sku").set_value(3).run()
+    assert not app.exception and not app.error
+    assert any("40 rows with sku = 3" in c.value for c in app.sidebar.caption)
+    app.multiselect[0].set_value(["Mean", "SARIMAX"]).run()
+    features = next(m for m in app.multiselect if m.label == "SARIMAX features")
+    assert features.options == ["price", "featured"]
+    features.set_value(["featured"]).run()
+    next(b for b in app.button if b.label == "Compare on validation data").click().run()
+    assert not app.exception and not app.error
+    assert 30 <= app.session_state["runs"]["Mean"].iloc[0] <= 33
+    assert "SARIMAX" in app.session_state["runs"]

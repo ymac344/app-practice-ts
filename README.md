@@ -15,7 +15,11 @@ The app follows the time series section of Lecture 3, with the same methods, nam
 
 ## Data and evaluation
 
-Upload CSV or XLSX with one series, unique regular timestamps and a finite numeric target. Use ISO dates or Excel dates. The app sorts timestamps, normalizes them to UTC and rejects gaps or duplicates. Aggregate transactions into regular periods first. Only SARIMAX uses additional columns. All other methods use dates and target history.
+Upload CSV or XLSX with regular timestamps and a finite numeric target. Use ISO dates or Excel dates. For XLSX, the app reads the first sheet. The app sorts timestamps, normalizes them to UTC and rejects gaps.
+
+**Filter by (optional)** keeps only the rows with one value of a column, for example one product. If several of the remaining rows share a timestamp, the app combines them: it adds up the target and takes the simple average of every other numeric column. Without a filter, this gives the total over all rows. The app does not group daily transactions into weeks or months, so aggregate those first.
+
+Only SARIMAX uses additional columns. All other methods use dates and target history.
 
 By default, the last H periods are the final test and the H periods before them are the validation set, as in the lecture. Optionally, use up to five validation windows (temporal cross-validation). With K windows, the first fit uses all but the final (K + 1) × H observations, and each new fit adds the previous H actual observations to training. Scores pool all validation dates. MAE and RMSE are in target units. Bias is forecast minus observed, averaged across dates.
 

@@ -86,13 +86,41 @@ class Settings:
     alpha: float | None = None  # None: keep the value with the smallest squared errors
 
 
-def prepare(frame, date, target):
+def parse(frame, date, target):
+    """Dates and target values, checked."""
     if date == target or pd.api.types.is_numeric_dtype(frame[date]):
         raise ValueError("Choose a calendar date column and a separate numeric target.")
     index = pd.DatetimeIndex(pd.to_datetime(frame[date], errors="coerce", utc=True)).tz_localize(None)
     values = pd.to_numeric(frame[target], errors="coerce").to_numpy(dtype=float)
     if index.hasnans or not np.isfinite(values).all():
         raise ValueError("Correct missing or invalid dates and target values before fitting.")
+    return index, values
+
+
+def default_target(frame, date):
+    """The first numeric column that does not look like an identifier, such as a product number."""
+    numeric = [c for c in frame.select_dtypes(include="number") if c != date]
+    if frame[date].duplicated().any():
+        most = frame[date].value_counts().max()
+        for c in numeric:
+            # An identifier never repeats within a date, and the same values come back on every date.
+            if frame.duplicated([date, c]).any() or frame[c].nunique() > most:
+                return c
+    return numeric[0] if numeric else next(c for c in frame if c != date)
+
+
+def combine(frame, date, target):
+    """One row per date: the target is added up, and the other numeric columns are averaged."""
+    index, values = parse(frame, date, target)
+    others = frame.select_dtypes(include=["number", "bool"]).drop(columns=[date, target], errors="ignore")
+    groups = others.astype(float).set_axis(index).groupby(level=0)
+    result = groups.mean()
+    result.insert(0, target, pd.Series(values, index=index).groupby(level=0).sum())
+    return result.rename_axis(date).reset_index()
+
+
+def prepare(frame, date, target):
+    index, values = parse(frame, date, target)
     if index.has_duplicates:
         raise ValueError("Use one row per timestamp. Filter to one series or aggregate duplicates.")
     series = pd.Series(values, index=index, name="actual").sort_index()

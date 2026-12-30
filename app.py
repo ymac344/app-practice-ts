@@ -12,7 +12,7 @@ from statsmodels.tsa.stattools import acf
 
 from branding import BANNER, STYLES, NAVY, BLUE
 from forecasting import (ALPHAS, ARIMA_MODELS, FAMILIES, FORMULAS, MODELS, NOTES, SIMULATED, Settings, backtest,
-                         best_alpha, difference, forecast, future_dates, prepare, scores, ses, simulate,
+                         best_alpha, combine, default_target, difference, forecast, future_dates, prepare, scores, ses, simulate,
                          smoothing_parameters)
 
 ROOT = Path(__file__).parent
@@ -55,10 +55,11 @@ You know the true model, so you can check whether the plots point to it.
 - **Source:** simulated by this app, not real sales. [How they are made]({REPOSITORY}/README.md#simulated-arima-series)
 - **The models:** [Hyndman and Athanasopoulos, chapter 9](https://otexts.com/fpp3/arima.html)""",
 }
-UPLOAD_EXAMPLE = """date,sales,promotion
-2027-01-04,120,0
-2027-01-11,135,1
-2027-01-18,118,0
+UPLOAD_EXAMPLE = """date,product,sales,promo
+2027-01-04,A,120,0
+2027-01-04,B,80,0
+2027-01-11,A,135,1
+2027-01-11,B,84,0
 """
 
 
@@ -177,8 +178,8 @@ with st.sidebar:
     else:
         st.markdown("**Example of the columns**")
         st.code(UPLOAD_EXAMPLE, language=None)
-        st.caption("One row per period, with evenly spaced dates and at least 16 rows. You need a date column and a numeric "
-                   "column to forecast. Other numeric columns, such as `promotion`, are optional and used only by SARIMAX. "
+        st.caption("You need a date column and a numeric column to forecast, with at least 16 evenly spaced dates. "
+                   "`product` is optional: use it to filter the rows. `promo` is optional too: SARIMAX can use it. "
                    "You can use other column names: you choose the columns after the upload.")
         file = st.file_uploader("Your file", type=["csv", "xlsx"])
         if not file:
@@ -192,11 +193,32 @@ with st.sidebar:
         st.error("Include a date and a numeric target.")
         st.stop()
     date = st.selectbox("Timestamp", data.columns)
-    target = st.selectbox("Forecast target", [c for c in data if c != date])
+    targets = [c for c in data if c != date]
+    target = st.selectbox("Forecast target", targets, index=targets.index(default_target(data, date)))
+    filter_column = None
+    if filters := [c for c in targets if c != target]:
+        filter_column = st.selectbox("Filter by (optional)", filters, index=None, placeholder="No filter: use all rows",
+                                     help="Keep only the rows with one value of a column, for example one product.")
+    if filter_column is not None:
+        values = data[filter_column].dropna().unique().tolist()
+        try:
+            values.sort()
+        except TypeError:  # Mixed types, such as numbers and text.
+            values.sort(key=str)
+        value = st.selectbox(f"Value of {filter_column}", values)
+        data = data[data[filter_column] == value]
+    rows = len(data)
     try:
+        data = combine(data, date, target)
+        combined = len(data) < rows
+        if combined:
+            st.caption(f"**{rows:,} rows were combined into {len(data):,} dates.** For each date, {target} is the total. "
+                       "Other numeric columns, which SARIMAX can use, are simple averages.")
+        elif filter_column is not None:
+            st.caption(f"Using the {rows:,} rows with {filter_column} = {value}.")
         y = prepare(data, date, target)
     except (ValueError, TypeError) as exc:
-        st.error(str(exc))
+        st.error(str(exc) + (f" These checks use only the rows with {filter_column} = {value}." if filter_column is not None else ""))
         st.stop()
 
     st.markdown("### 2 · Split the data")
@@ -210,10 +232,11 @@ with st.sidebar:
     horizon = st.number_input("Periods per window (h)", 1, limit, min(usual, limit))
     training = y.iloc[:-(folds + 1) * horizon]
     default = {"D": 7, "B": 5, "h": 24, "W": 52, "M": 12, "Q": 4}.get(freq[0], 7)
-    if source == SIMULATION and freq[0] == "W":
-        default = 4  # These series have no season, and 100 weeks are too short for a yearly one.
+    if freq[0] == "W" and len(training) < 2 * default:
+        default = 4  # Too short for a yearly season, which needs two full years of training data.
     season = st.number_input("Periods in a season (m)", 2, 365, min(default, len(training) // 2),
-                             help="For weekly patterns in daily data use 7. For annual patterns in monthly data use 12.")
+                             help="For weekly patterns in daily data use 7. For annual patterns in monthly data use 12. "
+                                  "For weekly data use 52, or 4 if there are less than two years of training data.")
     st.caption("The final test stays hidden while you compare methods. Changing settings clears the results.")
 
 st.subheader("2 · Split the data")
@@ -288,8 +311,9 @@ selected = st.multiselect("Methods", list(MODELS), default=[*FAMILIES["Simple me
                           help="In the order of the lecture. The simple methods are also good benchmarks.")
 x = None
 if "SARIMAX" in selected:
-    available = [c for c in data.select_dtypes(include="number") if c not in (date, target)]
-    st.caption("Use only features whose future values are known when you forecast, such as a planned promotion.")
+    available = [c for c in data.select_dtypes(include="number") if c not in (date, target, filter_column)]
+    st.caption("Use only features whose future values are known when you forecast, such as a planned promotion."
+               + (" Each date has the average of its rows." if combined else ""))
     predictors = st.multiselect("SARIMAX features", available,
                                 default=["promotion"] if source == "Daily demand" and "promotion" in available else [])
     if predictors:
