@@ -1,5 +1,7 @@
 """Run with streamlit run app.py."""
+import hashlib
 from pathlib import Path
+from typing import Any, NamedTuple
 import warnings
 
 import numpy as np
@@ -29,6 +31,9 @@ EXAMPLES = {
     "Airline passengers": ("airline_passengers.csv", "The example from the lecture: monthly passengers in thousands, 1949 to 1960."),
 }
 SIMULATION = "Simulated ARIMA series"
+UPLOAD = "Upload CSV or Excel"
+COMPARE, TEST = "4 · Compare methods", "5 · Final test"
+STAGES = ["1 · Choose a series", "2 · Split the data", "3 · Analyze the series", COMPARE, TEST, "6 · Forecast the future"]
 REPOSITORY = "https://github.com/ymac344/-App-TimeSeriesPractice/blob/main"
 # Shown behind the question mark next to each dataset.
 ABOUT = {
@@ -96,6 +101,37 @@ UPLOAD_EXAMPLE = """date,product,sales,promo
 """
 
 
+class Series(NamedTuple):
+    source: str
+    label: str
+    data: pd.DataFrame
+    date: Any
+    target: Any
+    filter_column: Any
+    combined: bool
+    y: pd.Series
+
+
+class Split(NamedTuple):
+    folds: int
+    horizon: int
+    season: int
+
+
+class Setup(NamedTuple):
+    signature: tuple
+    x: pd.DataFrame | None
+    cfg: Settings
+
+
+def training_data():
+    return state.series.y.iloc[:-(state.split.folds + 1) * state.split.horizon]
+
+
+def validation_table():
+    return pd.DataFrame({name: scores(state.series.y, run) for name, run in state.runs.items()}).T.sort_values("MAE")
+
+
 def chart(actual, predictions=None):
     fig = go.Figure()
     fig.add_scatter(x=actual.index, y=actual, name="Observed", line=dict(color=NAVY, width=2))
@@ -153,6 +189,11 @@ def score_diagram(y, horizon, folds):
     show(fig, height=50 + 42 * len(rows), barmode="stack", bargap=0.35)
 
 
+def date_labels(index):
+    """Dates as text, with the time only when it matters."""
+    return index.strftime("%Y-%m-%d %H:%M" if (index != index.normalize()).any() else "%Y-%m-%d")
+
+
 def score_example(y, prediction, horizon):
     """The scores of one method, computed step by step from its errors."""
     actual = y.loc[prediction.index]
@@ -162,7 +203,7 @@ def score_example(y, prediction, horizon):
                          "Error²": errors ** 2})
     if n > horizon:
         rows.insert(0, "Window", np.arange(n) // horizon + 1)
-    rows.index = rows.index.strftime("%Y-%m-%d %H:%M" if (rows.index != rows.index.normalize()).any() else "%Y-%m-%d")
+    rows.index = date_labels(rows.index)
     st.dataframe(rows.style.format("{:.2f}", subset=rows.columns.drop("Window", errors="ignore")), width="stretch", height=250)
     total = {"abs": errors.abs().sum(), "square": (errors ** 2).sum(), "sum": errors.sum()}
     result = scores(y, prediction)
@@ -228,61 +269,111 @@ def download(label, frame, filename):
     st.download_button(label, frame.to_csv(), filename, "text/csv", on_click="ignore")
 
 
-with st.sidebar:
-    st.image(ROOT / "static/urochester-simon-white.svg", width=224)
-    st.markdown("### 1 · Choose a series")
+def keep(widget, label, *args, key, default, **options):
+    """A widget that remembers its value when the student moves to another stage."""
+    if key not in state:
+        state[key] = default
+    state.page_keys.append(key)
+    return widget(label, *args, key=key, persist_state="page", **options)
+
+
+def page_values():
+    return {key: state.get(key) for key in state.get("page_keys", [])}
+
+
+def open_stage(i):
+    """Complete the current stage and open the next one."""
+    state.reached = max(state.reached, i)
+    state.next_stage = STAGES[i]
+    st.rerun()
+
+
+def clear_results():
+    state.runs, state.issues, state.parameters, state.arima = {}, [], {}, {}
+    state.final = state.future = state.plan = None
+    state.reached = min(state.reached, STAGES.index(COMPARE))
+
+
+def read_series():
+    """The controls of the first stage. Returns None until they give a valid series."""
     with st.container(key="datasets"):
         # The question marks line up with the options: STYLES gives both the same row height.
         options, information = st.columns([6, 1], gap="small")
-        source = options.radio("Data source", [*EXAMPLES, SIMULATION, "Upload CSV or Excel"], label_visibility="collapsed")
+        with options:
+            source = keep(st.radio, "Data source", [*EXAMPLES, SIMULATION, UPLOAD], key="source", default="Daily demand",
+                          label_visibility="collapsed")
         for i, (name, text) in enumerate(ABOUT.items()):
             with information.popover("", icon=":material/help:", type="tertiary", help=f"About {name}", key=f"about{i}"):
                 st.markdown(text)
+    dataset = source
     if source in EXAMPLES:
         filename, description = EXAMPLES[source]
         data = pd.read_csv(ROOT / "data" / filename)
         st.caption(description)
         st.download_button("Download example", data.to_csv(index=False), filename)
     elif source == SIMULATION:
-        kind = st.selectbox("Model", list(SIMULATED), format_func=lambda k: f"{k}: {SIMULATED[k]}")
-        seed = st.number_input("Series number", 1, 1000, 93,
-                               help="Each number gives a different series from the same model. Number 93 shows the typical "
-                                    "patterns clearly. With other numbers, chance can hide them.")
+        left, right = st.columns(2)
+        with left:
+            kind = keep(st.selectbox, "Model", list(SIMULATED), key="simulated_model", default="AR(1)",
+                        format_func=lambda k: f"{k}: {SIMULATED[k]}")
+        with right:
+            seed = keep(st.number_input, "Series number", 1, 1000, key="simulated_number", default=93,
+                        help="Each number gives a different series from the same model. Number 93 shows the typical "
+                             "patterns clearly. With other numbers, chance can hide them.")
         data = simulate(kind, seed)
+        dataset = kind
         st.caption("100 periods from a model on the ARIMA family slides. Look at the autocorrelation, before and after "
                    "differencing. Which model would you choose?")
         st.download_button("Download example", data.to_csv(index=False), "simulated_series.csv")
     else:
         st.markdown("**Example of the columns**")
         st.code(UPLOAD_EXAMPLE, language=None)
-        st.caption("You need a date column and a numeric column to forecast, with at least 16 dates. If dates are missing, you can add zeros. "
-                   "`product` is optional: use it to filter the rows. `promo` is optional too: SARIMAX can use it. "
-                   "You can use other column names: you choose the columns after the upload.")
+        st.caption("You need a date column and a numeric column to forecast, with at least 16 dates. If dates are missing, "
+                   "you can add zeros. `product` is optional: use it to filter the rows. `promo` is optional too: SARIMAX "
+                   "can use it. You can use other column names: you choose the columns after the upload.")
         file = st.file_uploader("Your file", type=["csv", "xlsx"])
-        if not file:
-            st.stop()
-        try:
-            data = pd.read_csv(file) if file.name.lower().endswith(".csv") else pd.read_excel(file)
-        except Exception as exc:
-            st.error(f"Could not read the file. {exc}")
-            st.stop()
+        if file and state.get("upload_id") != file.file_id:
+            try:
+                data = pd.read_csv(file) if file.name.lower().endswith(".csv") else pd.read_excel(file)
+            except Exception as exc:
+                st.error(f"Could not read the file. {exc}")
+                return None
+            state.upload, state.upload_id = (file.name, data), file.file_id
+        if not state.get("upload"):
+            return None
+        # The uploader is empty after a visit to another stage, but the data is still here.
+        name, data = state.upload
+        st.markdown(f"Using **{name}**, with {len(data):,} rows.")
+        dataset = state.upload_id
     if len(data.columns) < 2:
         st.error("Include a date and a numeric target.")
-        st.stop()
-    date = st.selectbox("Timestamp", data.columns)
+        return None
+
+    columns = st.columns(4)
+    with columns[0]:
+        date = keep(st.selectbox, "Timestamp", list(data.columns), key=f"date {dataset}", default=data.columns[0])
     targets = [c for c in data if c != date]
-    target = st.selectbox("Forecast target", targets, index=targets.index(default_target(data, date)))
+    with columns[1]:
+        target = keep(st.selectbox, "Forecast target", targets, key=f"target {dataset} {date}",
+                      default=default_target(data, date))
     filter_column = None
     if filters := [c for c in targets if c != target]:
-        filter_column = st.selectbox("Filter by (optional)", filters, index=None, placeholder="No filter: use all rows",
-                                     help="Keep only the rows with one value of a column, for example one product.")
+        with columns[2]:
+            filter_column = keep(st.selectbox, "Filter by (optional)", filters, key=f"filter {dataset} {date} {target}",
+                                 default=None, index=None, placeholder="No filter: use all rows",
+                                 help="Keep only the rows with one value of a column, for example one product.")
     if filter_column is not None:
         values = data[filter_column].dropna().unique().tolist()
+        if not values:
+            st.error(f"{filter_column} has no values.")
+            return None
         try:
             values.sort()
         except TypeError:  # Mixed types, such as numbers and text.
             values.sort(key=str)
-        value = st.selectbox(f"Value of {filter_column}", values)
+        with columns[3]:
+            value = keep(st.selectbox, f"Value of {filter_column}", values, key=f"value {dataset} {filter_column}",
+                         default=values[0])
         data = data[data[filter_column] == value]
     rows = len(data)
     flags = binary_columns(data)
@@ -298,12 +389,12 @@ with st.sidebar:
         if len(missing):
             count = f"{len(missing):,} {'weekday' if weekdays else 'date'}{'s' * (len(missing) > 1)}"
             first = ", ".join(f"{day:%Y-%m-%d}" for day in missing[:3]) + (", …" if len(missing) > 3 else "")
-            if not st.checkbox("Add zeros for missing dates",
-                               help="Use this if a missing date means no sales. If the sales were not recorded, zeros are "
-                                    "wrong: correct the file instead."):
+            if not keep(st.checkbox, "Add zeros for missing dates", key=f"zeros {dataset}", default=False,
+                        help="Use this if a missing date means no sales. If the sales were not recorded, zeros are "
+                             "wrong: correct the file instead."):
                 st.warning(f"The dates are not evenly spaced: {count} missing ({first}). "
                            "Add zeros, or correct the file, to continue.")
-                st.stop()
+                return None
             data = fill_zeros(data, date, target, missing, flags)
             st.caption(f"**Added {count} with {target} = 0** ({first}). On these dates, columns with only 0 and 1 get 0, "
                        "and other numeric columns, such as a price, keep their previous value."
@@ -311,286 +402,404 @@ with st.sidebar:
         y = prepare(data, date, target)
     except (ValueError, TypeError) as exc:
         st.error(str(exc) + (f" These checks use only the rows with {filter_column} = {value}." if filter_column is not None else ""))
-        st.stop()
+        return None
+    name = state.upload[0] if source == UPLOAD else f"{source}, {kind}" if source == SIMULATION else source
+    label = f"{name} · {target}" + (f" · {filter_column} = {value}" if filter_column is not None else "")
+    series = Series(source, label, data, date, str(target), filter_column, combined, y)
+    # Everything that later stages use. The other numeric columns matter for SARIMAX.
+    identity = hashlib.sha256((repr((source, label, date, filter_column)) + data.to_csv()).encode()).hexdigest()[:16]
+    return identity, series
 
-    st.markdown("### 2 · Split the data")
-    freq = y.index.freqstr
-    folds = st.slider("Validation windows", 1, 5, 1,
-                      help=HELP["windows"])
+
+def series_page():
+    result = read_series()
+    identity = result[0] if result else None
+    if state.get("series_id") != identity:
+        state.series_id, state.series = result or (None, None)
+        state.split = state.setup = None
+        clear_results()
+        if state.reached:
+            state.reached = 0
+            st.rerun()
+    if not result:
+        return
+    y = state.series.y
+    st.markdown(f"**{len(y):,} periods**, from {' to '.join(date_labels(y.index[[0, -1]]))} (frequency {y.index.freqstr})")
+    st.markdown("**First rows of the series**")
+    first_rows = state.series.data.head()
+    st.dataframe(first_rows.assign(**{str(state.series.date): date_labels(pd.DatetimeIndex(first_rows[state.series.date]))}), hide_index=True, width="stretch")
+    st.caption("The plots come after the split, and use only the training data.")
+    if st.button("Continue to the split", type="primary"):
+        open_stage(1)
+
+
+def split_page():
+    y, freq = state.series.y, state.series.y.index.freqstr
+    left, middle, right = st.columns(3, gap="large")
+    with left:
+        folds = keep(st.slider, "Validation windows", 1, 5, key="folds", default=1, help=HELP["windows"])
     limit = min(365, (len(y) - 8) // (folds + 1))
+    if limit < 1:
+        st.error("The series is too short for this many validation windows.")
+        return
     usual = {"M": 12, "Q": 4}.get(freq[0], 14)
-    horizon = st.number_input("Periods per window (h)", 1, limit, min(usual, limit), help=HELP["horizon"])
+    key = f"horizon {state.series_id}"
+    if key in state:
+        state[key] = min(state[key], limit)
+    with middle:
+        horizon = keep(st.number_input, "Periods per window (h)", 1, limit, key=key, default=min(usual, limit),
+                       help=HELP["horizon"])
     training = y.iloc[:-(folds + 1) * horizon]
     default = {"D": 7, "B": 5, "h": 24, "W": 52, "M": 12, "Q": 4}.get(freq[0], 7)
     if freq[0] == "W" and len(training) < 2 * default:
         default = 4  # Too short for a yearly season, which needs two full years of training data.
-    season = st.number_input("Periods in a season (m)", 2, 365, min(default, len(training) // 2),
-                             help=HELP["season"])
-    st.caption("The final test stays hidden while you compare methods. Changing settings clears the results.")
+    default = min(default, len(training) // 2)
+    with right:
+        season = keep(st.number_input, "Periods in a season (m)", 2, 365, key=f"season {state.series_id} {default}",
+                      default=default, help=HELP["season"])
+    split = Split(folds, horizon, season)
+    if state.split != split:
+        state.split = split
+        clear_results()
+        if state.reached >= STAGES.index(COMPARE):
+            st.rerun()
+    a, b, c, d = st.columns(4)
+    a.metric("Training", f"{len(training):,}")
+    b.metric("Validation", f"{folds} × {horizon}" if folds > 1 else horizon)
+    c.metric("Final test", horizon)
+    d.metric("Frequency", freq)
+    split_chart(training, y, horizon, folds)
+    st.caption("The split follows time: train on the past, validate and test on later periods."
+               + (" After each validation window, its data joins the training set." if folds > 1 else "")
+               + " The final test stays hidden while you compare methods. Changing these settings clears the results.")
+    if st.button("Continue to the analysis", type="primary"):
+        open_stage(2)
 
-st.subheader("2 · Split the data")
-a, b, c, d = st.columns(4)
-a.metric("Training", f"{len(training):,}")
-b.metric("Validation", f"{folds} × {horizon}" if folds > 1 else horizon)
-c.metric("Final test", horizon)
-d.metric("Frequency", freq)
-split_chart(training, y, horizon, folds)
-st.caption("The split follows time: train on the past, validate and test on later periods."
-           + (" After each validation window, its data joins the training set." if folds > 1 else ""))
 
-st.subheader("3 · Analyze the series")
-time_tab, season_tab, correlation_tab, parts_tab, difference_tab = st.tabs(
-    ["Time plot", "Seasonal plot", "Autocorrelation", "Decomposition", "Differencing"])
-with time_tab:
-    fig = go.Figure()
-    fig.add_scatter(x=training.index, y=training, name="Observed", line=dict(color=NAVY, width=1.5))
-    fig.add_scatter(x=training.index, y=training.rolling(season).mean(), name=f"Average of the last {season} periods",
-                    line=dict(color="#D57A00", width=2.5))
-    show(fig, yaxis_title=str(target), legend=dict(orientation="h", y=1.12))
-    st.caption("The values in the order they were observed. Always start here. Do you see a trend, seasonality or cycles? "
-               "Seasonality has a fixed and known period. Cycles do not. "
-               "Averaging over a full season cancels the seasonality.")
-with season_tab:
-    seasonal_chart(training, season, freq)
-    st.caption("The values by period of the season, with a separate line for each season. Recent seasons are darker. "
-               "Lines with a similar shape suggest seasonality.")
-with correlation_tab:
-    autocorrelation_chart(training, season)
-    st.caption("Can the past predict the future? The bar at lag k is the correlation between the values and the values "
-               "k periods before. Bars outside the dashed lines are significantly different from zero. Orange bars compare "
-               "each period with the same period in past seasons.")
-    with st.expander("What does the pattern suggest?"):
-        st.markdown("""
-| Autocorrelation | Model to try |
-|---|---|
-| The bars shrink gradually: the memory fades | AR |
-| The first q bars are high, and the rest are close to zero | MA(q) |
-| A high first bar, and then the bars shrink gradually | ARMA. It is hard to tell from AR by eye |
-| All the bars are high and shrink very slowly: a sign of a trend | ARIMA: take a difference first |
-| The bars rise again around lags m, 2m, … | SARIMA |
+def analysis_page():
+    season, freq = state.split.season, state.series.y.index.freqstr
+    training = training_data()
+    time_tab, season_tab, correlation_tab, parts_tab, difference_tab = st.tabs(
+        ["Time plot", "Seasonal plot", "Autocorrelation", "Decomposition", "Differencing"])
+    with time_tab:
+        fig = go.Figure()
+        fig.add_scatter(x=training.index, y=training, name="Observed", line=dict(color=NAVY, width=1.5))
+        fig.add_scatter(x=training.index, y=training.rolling(season).mean(), name=f"Average of the last {season} periods",
+                        line=dict(color="#D57A00", width=2.5))
+        show(fig, yaxis_title=str(target), legend=dict(orientation="h", y=1.12))
+        st.caption("The values in the order they were observed. Always start here. Do you see a trend, seasonality or cycles? "
+                   "Seasonality has a fixed and known period. Cycles do not. "
+                   "Averaging over a full season cancels the seasonality.")
+    with season_tab:
+        seasonal_chart(training, season, freq)
+        st.caption("The values by period of the season, with a separate line for each season. Recent seasons are darker. "
+                   "Lines with a similar shape suggest seasonality.")
+    with correlation_tab:
+        autocorrelation_chart(training, season)
+        st.caption("Can the past predict the future? The bar at lag k is the correlation between the values and the values "
+                   "k periods before. Bars outside the dashed lines are significantly different from zero. Orange bars compare "
+                   "each period with the same period in past seasons.")
+        with st.expander("What does the pattern suggest?"):
+            st.markdown("""
+    | Autocorrelation | Model to try |
+    |---|---|
+    | The bars shrink gradually: the memory fades | AR |
+    | The first q bars are high, and the rest are close to zero | MA(q) |
+    | A high first bar, and then the bars shrink gradually | ARMA. It is hard to tell from AR by eye |
+    | All the bars are high and shrink very slowly: a sign of a trend | ARIMA: take a difference first |
+    | The bars rise again around lags m, 2m, … | SARIMA |
 
-These are hints. Compare candidates by AIC and BIC, and by their errors on new data.
-""")
-with parts_tab:
-    if len(training) < 2 * season:
-        st.info("The decomposition needs at least two full seasons of training data.")
-    else:
-        decomposition_chart(training, season)
-        st.latex(r"y_t = T_t + S_t + R_t")
-        st.caption("Classical decomposition. T is the trend and the cycle together: the average over a full season, which can "
-                   "go up and down. The season is the average of "
-                   "what remains for each period of the season, and the rest is the remainder. Compare the scales.")
+    These are hints. Compare candidates by AIC and BIC, and by their errors on new data.
+    """)
+    with parts_tab:
+        if len(training) < 2 * season:
+            st.info("The decomposition needs at least two full seasons of training data.")
+        else:
+            decomposition_chart(training, season)
+            st.latex(r"y_t = T_t + S_t + R_t")
+            st.caption("Classical decomposition. T is the trend and the cycle together: the average over a full season, which can "
+                       "go up and down. The season is the average of "
+                       "what remains for each period of the season, and the rest is the remainder. Compare the scales.")
 
-with difference_tab:
-    d_shown = st.radio("Differences (d)", [1, 2], horizontal=True)
-    changes = difference(training, d_shown)
-    for column, title, series in zip(st.columns(2), ["Original series, y(t)", f"After {d_shown} difference{'s' * (d_shown > 1)}, y′(t)"],
-                                     [training, changes]):
-        with column:
-            st.markdown(f"**{title}**")
-            show(go.Figure(go.Scatter(x=series.index, y=series, line=dict(color=NAVY, width=1.5))), height=230)
-            autocorrelation_chart(series, season, height=260)
-    st.latex(r"y'_t = y_t - y_{t-1}" if d_shown == 1 else r"y''_t = y'_t - y'_{t-1}")
-    st.caption("With a trend, there is no constant average, and all the bars are high and shrink very slowly. The changes "
-               "from period to period often do have a constant average, so AR, MA or ARMA can fit them. Often d = 1 is enough. "
-               "This tab only shows the data. Set d for the models in step 4.")
+    with difference_tab:
+        d_shown = keep(st.radio, "Differences (d)", [1, 2], key="differences", default=1, horizontal=True)
+        changes = difference(training, d_shown)
+        for column, title, series in zip(st.columns(2), ["Original series, y(t)", f"After {d_shown} difference{'s' * (d_shown > 1)}, y′(t)"],
+                                         [training, changes]):
+            with column:
+                st.markdown(f"**{title}**")
+                show(go.Figure(go.Scatter(x=series.index, y=series, line=dict(color=NAVY, width=1.5))), height=230)
+                autocorrelation_chart(series, season, height=260)
+        st.latex(r"y'_t = y_t - y_{t-1}" if d_shown == 1 else r"y''_t = y'_t - y'_{t-1}")
+        st.caption("With a trend, there is no constant average, and all the bars are high and shrink very slowly. The changes "
+                   "from period to period often do have a constant average, so AR, MA or ARMA can fit them. Often d = 1 is enough. "
+                   "This tab only shows the data. Set d for the models in step 4.")
+    if st.button("Continue to the methods", type="primary"):
+        open_stage(3)
 
-st.subheader("4 · Compare methods")
-selected = st.multiselect("Methods", list(MODELS), default=[*FAMILIES["Simple methods"], SES, "Holt-Winters", "ARIMA"],
-                          help="In the order of the lecture. The simple methods are also good benchmarks.")
-x = None
-if "SARIMAX" in selected:
-    available = [c for c in data.select_dtypes(include="number") if c not in (date, target, filter_column)]
-    st.caption("Use only features whose future values are known when you forecast, such as a planned promotion."
-               + (" Each date has the average of its rows." if combined else ""))
-    predictors = st.multiselect("SARIMAX features", available,
-                                default=["promotion"] if source == "Daily demand" and "promotion" in available else [])
-    if predictors:
-        x = data[predictors].copy()
-        x.index = pd.DatetimeIndex(pd.to_datetime(data[date], utc=True)).tz_localize(None)
-        x = x.sort_index()
-    else:
-        st.info("SARIMAX needs a numeric column in addition to the date and target. Other models can run without it.")
-with st.expander("Methods and formulas"):
-    for family, names in FAMILIES.items():
-        if chosen_names := [name for name in names if name in selected]:
-            st.markdown(f"#### {family}")
-            for name in chosen_names:
-                st.markdown(f"**{name}** · {MODELS[name]}" + (f"  \n{NOTES[name]}" if name in NOTES else ""))
-                if name in FORMULAS:
-                    st.latex(FORMULAS[name])
-    st.caption("y: observations. ŷ: forecasts. T: last period in the training set. h: periods ahead. m: periods in a season. "
-               "ℓ, b and s: level, trend and season, each updated every period by exponential smoothing. "
-               "e: errors. For more than one season ahead, the last season repeats.")
-    if any(name in ARIMA_MODELS for name in selected):
-        st.markdown("**Compared to exponential smoothing** · Some ARIMA models are methods we already know. With c = 0, "
-                    "ARIMA(0,1,0) is the naive method, and ARIMA(0,1,1) with θ1 = α − 1 is simple exponential smoothing.")
 
-alpha = None
-if SES in selected:
-    with st.expander("Exponential smoothing: which α?"):
-        automatic = best_alpha(training)
-        if st.radio("Choose α", ["Smallest squared errors on the training data", "Set it myself"],
-                    horizontal=True) == "Set it myself":
-            alpha = st.slider("α", 0.05, 1.0, 0.4, 0.05)
-        shown = automatic if alpha is None else alpha
-        left, right = st.columns(2)
-        with left:
-            st.markdown("**Error for each α** (RMSE, one period ahead, training data)")
-            errors = ses(training, ALPHAS)[1]
-            fig = go.Figure(go.Scatter(x=ALPHAS, y=errors, line=dict(color=BLUE), name="RMSE"))
-            fig.add_scatter(x=[shown], y=ses(training, [shown])[1], mode="markers",
-                            marker=dict(color="#D57A00", size=12), name=f"α = {shown:.2f}")
-            show(fig, height=280, xaxis_title="α", yaxis_title="RMSE", legend=dict(orientation="h", y=1.15))
-        with right:
-            st.markdown("**Weight of each past observation**")
-            weights = {f"α = {v:.2f}": [v * (1 - v) ** j for j in range(6)]
-                       for v in sorted({0.2, 0.4, 0.6, 0.8, shown})}
-            rows = ["y(T)", *[f"y(T−{j})" for j in range(1, 6)]]
-            st.dataframe(pd.DataFrame(weights, index=rows).style.format("{:.4f}"), width="stretch")
-        st.caption(f"The smallest error is at α = {automatic:.2f}. With α = 1 we get the naive method. "
-                   "With α close to 0, the forecast barely moves. A high best α means that recent values matter most.")
-        st.caption("Choosing α is like hyperparameter tuning, for example of the tree depth. Each prediction uses only past "
-                   "data, so this is close to temporal cross-validation, one step ahead. The first prediction is the first observation.")
+def compare_page():
+    y, data, date = state.series.y, state.series.data, state.series.date
+    folds, horizon, season = state.split
+    training = training_data()
+    selected = keep(st.multiselect, "Methods", list(MODELS), key="methods",
+                    default=[*FAMILIES["Simple methods"], SES, "Holt-Winters", "ARIMA"],
+                    help="In the order of the lecture. The simple methods are also good benchmarks.")
+    x = None
+    if "SARIMAX" in selected:
+        available = [c for c in data.select_dtypes(include="number")
+                     if c not in (date, state.series.target, state.series.filter_column)]
+        st.caption("Use only features whose future values are known when you forecast, such as a planned promotion."
+                   + (" Each date has the average of its rows." if state.series.combined else ""))
+        predictors = keep(st.multiselect, "SARIMAX features", available, key=f"features {state.series_id}",
+                          default=["promotion"] if state.series.source == "Daily demand" and "promotion" in available else [])
+        if predictors:
+            x = data[predictors].copy()
+            x.index = pd.DatetimeIndex(pd.to_datetime(data[date], utc=True)).tz_localize(None)
+            x = x.sort_index()
+        else:
+            st.info("SARIMAX needs a numeric column in addition to the date and target. Other models can run without it.")
+    with st.expander("Methods and formulas"):
+        for family, names in FAMILIES.items():
+            if chosen_names := [name for name in names if name in selected]:
+                st.markdown(f"#### {family}")
+                for name in chosen_names:
+                    st.markdown(f"**{name}** · {MODELS[name]}" + (f"  \n{NOTES[name]}" if name in NOTES else ""))
+                    if name in FORMULAS:
+                        st.latex(FORMULAS[name])
+        st.caption("y: observations. ŷ: forecasts. T: last period in the training set. h: periods ahead. m: periods in a season. "
+                   "ℓ, b and s: level, trend and season, each updated every period by exponential smoothing. "
+                   "e: errors. For more than one season ahead, the last season repeats.")
+        if any(name in ARIMA_MODELS for name in selected):
+            st.markdown("**Compared to exponential smoothing** · Some ARIMA models are methods we already know. With c = 0, "
+                        "ARIMA(0,1,0) is the naive method, and ARIMA(0,1,1) with θ1 = α − 1 is simple exponential smoothing.")
 
-with st.expander("Settings for ARIMA and Prophet"):
-    def order(labels, defaults):
-        return tuple(col.number_input(label, 0, maximum, value)
-                     for col, label, value, maximum in zip(st.columns(3), labels, defaults, (4, 2, 4)))
+    alpha = None
+    if SES in selected:
+        with st.expander("Exponential smoothing: which α?"):
+            automatic = best_alpha(training)
+            if keep(st.radio, "Choose α", ["Smallest squared errors on the training data", "Set it myself"],
+                        key="alpha_choice", default="Smallest squared errors on the training data",
+                        horizontal=True) == "Set it myself":
+                alpha = keep(st.slider, "α", 0.05, 1.0, step=0.05, key="alpha", default=0.4)
+            shown = automatic if alpha is None else alpha
+            left, right = st.columns(2)
+            with left:
+                st.markdown("**Error for each α** (RMSE, one period ahead, training data)")
+                errors = ses(training, ALPHAS)[1]
+                fig = go.Figure(go.Scatter(x=ALPHAS, y=errors, line=dict(color=BLUE), name="RMSE"))
+                fig.add_scatter(x=[shown], y=ses(training, [shown])[1], mode="markers",
+                                marker=dict(color="#D57A00", size=12), name=f"α = {shown:.2f}")
+                show(fig, height=280, xaxis_title="α", yaxis_title="RMSE", legend=dict(orientation="h", y=1.15))
+            with right:
+                st.markdown("**Weight of each past observation**")
+                weights = {f"α = {v:.2f}": [v * (1 - v) ** j for j in range(6)]
+                           for v in sorted({0.2, 0.4, 0.6, 0.8, shown})}
+                rows = ["y(T)", *[f"y(T−{j})" for j in range(1, 6)]]
+                st.dataframe(pd.DataFrame(weights, index=rows).style.format("{:.4f}"), width="stretch")
+            st.caption(f"The smallest error is at α = {automatic:.2f}. With α = 1 we get the naive method. "
+                       "With α close to 0, the forecast barely moves. A high best α means that recent values matter most.")
+            st.caption("Choosing α is like hyperparameter tuning, for example of the tree depth. Each prediction uses only past "
+                       "data, so this is close to temporal cross-validation, one step ahead. The first prediction is the first observation.")
 
-    st.markdown("**The ARIMA family and SARIMAX**")
-    regular = order(["Past values (p)", "Differences (d)", "Past errors (q)"], (1, 1, 1))
-    seasonal = order(["Seasonal past values (P)", "Seasonal differences (D)", "Seasonal past errors (Q)"], (1, 0, 0))
-    constant = st.checkbox("Include the constant c", True,
-                           help="After one difference, c is the average change per period, so the forecast can follow a trend. "
-                                "With two or more differences in total, the app leaves c out.")
-    st.caption("AR uses only p, MA only q, and ARMA uses p and q. ARIMA adds d. P, D and Q apply to SARIMA and SARIMAX.")
-    flexibility = st.select_slider("Prophet trend flexibility", [0.001, 0.01, 0.05, 0.1, 0.5], 0.05)
-cfg = Settings(season=season, order=regular, seasonal=seasonal, constant=constant, flexibility=flexibility, alpha=alpha)
-signature = (y.to_csv(), None if x is None else x.to_csv(), target, horizon, folds, cfg, tuple(selected))
-if state.get("signature") != signature:
-    state.signature = signature
-    state.runs = {}
-    state.final = None
-    state.future = None
-    state.issues = []
-    state.parameters = {}
-    state.arima = {}
+    with st.expander("Settings for ARIMA and Prophet"):
+        def order(labels, defaults):
+            return tuple(keep(col.number_input, label, 0, maximum, key=label, default=value)
+                         for col, label, value, maximum in zip(st.columns(3), labels, defaults, (4, 2, 4)))
 
-if st.button("Compare on validation data", type="primary", disabled=not selected):
-    state.runs, state.issues, state.final, state.future = {}, [], None, None
-    state.parameters, state.arima = {}, {}
-    for name in selected:
-        with st.spinner(f"Fitting {name}…"), warnings.catch_warnings(record=True) as notes:
-            warnings.simplefilter("ignore", pd.errors.Pandas4Warning)
-            # Routine: statsmodels only reports which values its search started from.
-            warnings.filterwarnings("ignore", message=".*starting.*parameters|.*starting seasonal")
-            try:
-                state.runs[name] = backtest(y, horizon, folds, name, cfg, x)
-                if name in FAMILIES["Exponential smoothing"]:
-                    state.parameters[name] = smoothing_parameters(training, name, cfg)
-                if name in ARIMA_MODELS:
-                    state.arima[name] = state.runs[name].attrs["arima"]
-            except Exception as exc:
-                state.issues.append(f"{name} failed. {exc}")
-            state.issues.extend(dict.fromkeys(f"{name} · {note.message}" for note in notes))
+        st.markdown("**The ARIMA family and SARIMAX**")
+        regular = order(["Past values (p)", "Differences (d)", "Past errors (q)"], (1, 1, 1))
+        seasonal = order(["Seasonal past values (P)", "Seasonal differences (D)", "Seasonal past errors (Q)"], (1, 0, 0))
+        constant = keep(st.checkbox, "Include the constant c", key="constant", default=True,
+                               help="After one difference, c is the average change per period, so the forecast can follow a trend. "
+                                    "With two or more differences in total, the app leaves c out.")
+        st.caption("AR uses only p, MA only q, and ARMA uses p and q. ARIMA adds d. P, D and Q apply to SARIMA and SARIMAX.")
+        flexibility = keep(st.select_slider, "Prophet trend flexibility", [0.001, 0.01, 0.05, 0.1, 0.5],
+                           key="flexibility", default=0.05)
+    cfg = Settings(season=season, order=regular, seasonal=seasonal, constant=constant, flexibility=flexibility, alpha=alpha)
+    signature = (tuple(selected), None if x is None else x.to_csv(), cfg)
+    if state.setup is None or state.setup.signature != signature:
+        changed = state.setup is not None
+        state.setup = Setup(signature, x, cfg)
+        clear_results()
+        if changed:
+            st.rerun()
 
-for issue in state.issues:
-    st.warning(issue)
-if not state.runs:
-    st.stop()
-st.markdown("**Validation scores**", help=HELP["scores"])
-table = pd.DataFrame({name: scores(y, pred) for name, pred in state.runs.items()}).T.sort_values("MAE")
-st.dataframe(table.style.format("{:.2f}"), width="stretch",
-             column_config={"_index": st.column_config.Column("Method", width=240)})
-st.caption("Lower MAE means smaller typical absolute errors. RMSE penalizes large misses more. Positive bias means overforecasting.")
-simple = [name for name in table.index if name in FAMILIES["Simple methods"]]
-others = [name for name in table.index if name not in simple]
-if simple and others:
-    st.markdown(f"**Benchmark:** the best simple method is {simple[0]}, with MAE {table.MAE[simple[0]]:.2f}. "
-                f"The best other method is {others[0]}, with MAE {table.MAE[others[0]]:.2f}.")
-with st.expander("How are the scores computed?", expanded=True):
-    score_diagram(y, horizon, folds)
-    pooled = f"all {folds} × {horizon} = {folds * horizon}" if folds > 1 else f"the {horizon}"
-    st.markdown(f"""
-1. **Fit** the method on the green periods. This estimates its parameters, such as α, φ and θ. Each row is a new fit.
-2. **Forecast** the next {horizon} periods from one starting point, without seeing their actual values.
-3. **Compare** with the actual values. The validation scores use {pooled} validation errors. \
-The test scores use the {horizon} test errors, only for the method that you choose in step 5.
-""")
-    st.caption("The app does not report training scores. In exponential smoothing and ARIMA, the errors on the training data "
-               "are one period ahead, and they are used to estimate the parameters. They are usually smaller than "
-               f"errors up to {horizon} periods ahead, so the two are not comparable.")
-    st.markdown("**Example with your data**")
-    example_name = st.selectbox("Show the calculation for", table.index)
-    score_example(y, state.runs[example_name], horizon)
-validation = y.loc[next(iter(state.runs.values())).index]
-chart(validation, state.runs)
-comparison = pd.DataFrame({"Observed": validation, **state.runs})
-comparison.insert(0, "Window", [i + 1 for i in range(folds) for _ in range(horizon)])
-if state.parameters:
-    with st.expander("Estimated smoothing parameters"):
-        st.dataframe(pd.DataFrame(state.parameters).T.style.format("{:.3f}", na_rep=""), width="stretch",
-                     column_config={"_index": st.column_config.Column("Method", width=240)})
-        st.caption("Estimated on the training data. The software keeps the values with the smallest squared errors, "
-                   "unless you set α yourself.")
-if state.arima:
-    with st.expander("ARIMA models: AIC, BIC and estimates"):
-        st.dataframe(pd.DataFrame(state.arima.values()).set_index("Model").sort_values("AIC").style.format(
-            {"AIC": "{:.1f}", "BIC": "{:.1f}"}), width="stretch",
-            column_config={"_index": st.column_config.Column("Model", width=240),
-                           "Estimates": st.column_config.Column(width="large")})
-        st.caption("Estimated on the training data. Lower AIC and BIC are better: both reward a good fit and penalize extra terms. "
-                   "Use them only to compare models with the same d and D. Φ and Θ are the seasonal terms.")
-download("Download validation predictions", comparison, "validation.csv")
-
-st.subheader("5 · Final test", help=HELP["final"])
-chosen = st.selectbox("Method to take forward", table.index, disabled=state.final is not None)
-if state.final is None:
-    st.caption("Choose one method using the validation errors. It is refitted on the training and validation data, then tested once.")
-    if st.button("Reveal final test", type="primary"):
-        try:
-            state.final = forecast(y.iloc[:-horizon], horizon, chosen, cfg, x)
-        except Exception as exc:
-            st.error(f"Final fit failed. {exc}")
-            st.stop()
+    if st.button("Compare on validation data", type="primary", disabled=not selected):
+        clear_results()
+        for name in selected:
+            with st.spinner(f"Fitting {name}…"), warnings.catch_warnings(record=True) as notes:
+                warnings.simplefilter("ignore", pd.errors.Pandas4Warning)
+                # Routine: statsmodels only reports which values its search started from.
+                warnings.filterwarnings("ignore", message=".*starting.*parameters|.*starting seasonal")
+                try:
+                    state.runs[name] = backtest(y, horizon, folds, name, cfg, x)
+                    if name in FAMILIES["Exponential smoothing"]:
+                        state.parameters[name] = smoothing_parameters(training, name, cfg)
+                    if name in ARIMA_MODELS:
+                        state.arima[name] = state.runs[name].attrs["arima"]
+                except Exception as exc:
+                    state.issues.append(f"{name} failed. {exc}")
+                state.issues.extend(dict.fromkeys(f"{name} · {note.message}" for note in notes))
         st.rerun()
-    st.stop()
-test = state.final
-metrics = scores(y, test)
-for col, (label, value) in zip(st.columns(3), metrics.items()):
-    col.metric("Test " + label, f"{value:.2f}")
-st.caption(f"Validation MAE was {table.MAE[test.name]:.2f}. Is the test error similar? If not, examine the data: did something change?")
-chart(y.iloc[-horizon:], {test.name: test})
-with st.expander("How are the test scores computed?"):
-    st.markdown(f"{test.name} was refitted on periods 1–{len(y) - horizon}. It then forecast periods "
-                f"{len(y) - horizon + 1}–{len(y)}.")
-    score_example(y, test, horizon)
-download("Download test results", pd.DataFrame({"Observed": y.loc[test.index], test.name: test,
-         "Error": test - y.loc[test.index]}), "test.csv")
-st.subheader("6 · Forecast the future")
-steps = st.number_input("Future periods", 1, 365, horizon)
-st.caption(f"{test.name} will refit on all {len(y)} observations, including the final test.")
-scenario = None
-if test.name == "SARIMAX":
-    st.markdown("**Future feature values**")
-    example = source == "Daily demand"
-    st.caption("Edit the promotion plan below. Zero means no promotion." if example else
-               "Enter or paste one row of known feature values per future date.")
-    plan = pd.DataFrame(0.0 if example else float("nan"), index=future_dates(y, steps), columns=x.columns)
-    edited = st.data_editor(plan, disabled=["_index"], width="stretch")
-    scenario = pd.concat([x, edited])
-    if state.get("plan") != edited.to_csv():
-        state.future = None
-        state.plan = edited.to_csv()
-if st.button("Forecast future periods", type="primary"):
-    try:
-        state.future = forecast(y, steps, test.name, cfg, scenario)
-    except Exception as exc:
-        st.error(f"Forecast failed. {exc}")
-        st.stop()
-if state.future is not None and len(state.future) == steps:
-    future = state.future
-    chart(y.tail(max(3 * season, steps)), {test.name: future})
-    st.dataframe(future.to_frame(), width="stretch")
-    download("Download forecast", future, "forecast.csv")
+
+    for issue in state.issues:
+        st.warning(issue)
+    if not state.runs:
+        return
+    st.markdown("**Validation scores**", help=HELP["scores"])
+    table = validation_table()
+    st.dataframe(table.style.format("{:.2f}"), width="stretch",
+                 column_config={"_index": st.column_config.Column("Method", width=240)})
+    st.caption("Lower MAE means smaller typical absolute errors. RMSE penalizes large misses more. Positive bias means overforecasting.")
+    simple = [name for name in table.index if name in FAMILIES["Simple methods"]]
+    others = [name for name in table.index if name not in simple]
+    if simple and others:
+        st.markdown(f"**Benchmark:** the best simple method is {simple[0]}, with MAE {table.MAE[simple[0]]:.2f}. "
+                    f"The best other method is {others[0]}, with MAE {table.MAE[others[0]]:.2f}.")
+    with st.expander("How are the scores computed?", expanded=True):
+        score_diagram(y, horizon, folds)
+        pooled = f"all {folds} × {horizon} = {folds * horizon}" if folds > 1 else f"the {horizon}"
+        st.markdown(f"""
+    1. **Fit** the method on the green periods. This estimates its parameters, such as α, φ and θ. Each row is a new fit.
+    2. **Forecast** the next {horizon} periods from one starting point, without seeing their actual values.
+    3. **Compare** with the actual values. The validation scores use {pooled} validation errors. \
+    The test scores use the {horizon} test errors, only for the method that you choose in step 5.
+    """)
+        st.caption("The app does not report training scores. In exponential smoothing and ARIMA, the errors on the training data "
+                   "are one period ahead, and they are used to estimate the parameters. They are usually smaller than "
+                   f"errors up to {horizon} periods ahead, so the two are not comparable.")
+        st.markdown("**Example with your data**")
+        example_name = keep(st.selectbox, "Show the calculation for", list(table.index),
+                            key="example " + " ".join(table.index), default=table.index[0])
+        score_example(y, state.runs[example_name], horizon)
+    validation = y.loc[next(iter(state.runs.values())).index]
+    chart(validation, state.runs)
+    comparison = pd.DataFrame({"Observed": validation, **state.runs})
+    comparison.insert(0, "Window", [i + 1 for i in range(folds) for _ in range(horizon)])
+    if state.parameters:
+        with st.expander("Estimated smoothing parameters"):
+            st.dataframe(pd.DataFrame(state.parameters).T.style.format("{:.3f}", na_rep=""), width="stretch",
+                         column_config={"_index": st.column_config.Column("Method", width=240)})
+            st.caption("Estimated on the training data. The software keeps the values with the smallest squared errors, "
+                       "unless you set α yourself.")
+    if state.arima:
+        with st.expander("ARIMA models: AIC, BIC and estimates"):
+            st.dataframe(pd.DataFrame(state.arima.values()).set_index("Model").sort_values("AIC").style.format(
+                {"AIC": "{:.1f}", "BIC": "{:.1f}"}), width="stretch",
+                column_config={"_index": st.column_config.Column("Model", width=240),
+                               "Estimates": st.column_config.Column(width="large")})
+            st.caption("Estimated on the training data. Lower AIC and BIC are better: both reward a good fit and penalize extra terms. "
+                       "Use them only to compare models with the same d and D. Φ and Θ are the seasonal terms.")
+    download("Download validation predictions", comparison, "validation.csv")
+    if st.button("Continue to the final test", type="primary"):
+        open_stage(4)
+
+
+def test_page():
+    y, horizon = state.series.y, state.split.horizon
+    table = validation_table()
+    chosen = keep(st.selectbox, "Method to take forward", list(table.index), key="chosen " + " ".join(table.index),
+                  default=table.index[0], disabled=state.final is not None)
+    if state.final is None:
+        st.caption("Choose one method using the validation errors. It is refitted on the training and validation data, then tested once.")
+        if st.button("Reveal final test", type="primary"):
+            try:
+                state.final = forecast(y.iloc[:-horizon], horizon, chosen, state.setup.cfg, state.setup.x)
+            except Exception as exc:
+                st.error(f"Final fit failed. {exc}")
+                return
+            st.rerun()
+        return
+    test = state.final
+    metrics = scores(y, test)
+    for col, (label, value) in zip(st.columns(3), metrics.items()):
+        col.metric("Test " + label, f"{value:.2f}")
+    st.caption(f"Validation MAE was {table.MAE[test.name]:.2f}. Is the test error similar? If not, examine the data: did something change?")
+    chart(y.iloc[-horizon:], {test.name: test})
+    with st.expander("How are the test scores computed?"):
+        st.markdown(f"{test.name} was refitted on periods 1–{len(y) - horizon}. It then forecast periods "
+                    f"{len(y) - horizon + 1}–{len(y)}.")
+        score_example(y, test, horizon)
+    download("Download test results", pd.DataFrame({"Observed": y.loc[test.index], test.name: test,
+             "Error": test - y.loc[test.index]}), "test.csv")
+    if st.button("Continue to the forecast", type="primary"):
+        open_stage(5)
+
+
+def future_page():
+    y, season, horizon = state.series.y, state.split.season, state.split.horizon
+    x, cfg, method = state.setup.x, state.setup.cfg, state.final.name
+    steps = keep(st.number_input, "Future periods", 1, 365, key=f"steps {state.series_id} {horizon}", default=horizon)
+    st.caption(f"{method} will refit on all {len(y)} observations, including the final test.")
+    scenario = None
+    if method == "SARIMAX":
+        st.markdown("**Future feature values**")
+        example = state.series.source == "Daily demand"
+        st.caption("Edit the promotion plan below. Zero means no promotion." if example else
+                   "Enter or paste one row of known feature values per future date.")
+        plan = pd.DataFrame(0.0 if example else float("nan"), index=future_dates(y, steps), columns=x.columns)
+        # The table forgets its edits when the student leaves this stage, so start again from the last ones.
+        if entered or state.get("plan_steps") != steps:
+            state.plan_start = plan if state.plan is None else state.plan.reindex(plan.index).fillna(plan)
+            state.plan_steps, state.plan_visit = steps, state.get("plan_visit", 0) + 1
+        edited = st.data_editor(state.plan_start, disabled=["_index"], width="stretch", key=f"plan {state.plan_visit}")
+        scenario = pd.concat([x, edited])
+        if state.plan is None or not state.plan.equals(edited):
+            if state.plan is not None and not state.plan.equals(edited.reindex(state.plan.index)):
+                state.future = None
+            state.plan = edited
+    if st.button("Forecast future periods", type="primary"):
+        try:
+            state.future = forecast(y, steps, method, cfg, scenario)
+        except Exception as exc:
+            st.error(f"Forecast failed. {exc}")
+            return
+        st.rerun()
+    if state.future is not None and len(state.future) == steps:
+        future = state.future
+        chart(y.tail(max(3 * season, steps)), {method: future})
+        st.dataframe(future.to_frame().set_axis(date_labels(future.index)), width="stretch")
+        download("Download forecast", future, "forecast.csv")
+
+
+for name, value in {"reached": 0, "series_id": None, "series": None, "split": None, "setup": None}.items():
+    state.setdefault(name, value)
+if "runs" not in state:
+    clear_results()
+if "next_stage" in state:
+    state.stage = state.pop("next_stage")
+elif state.get("visible", STAGES[0]) != state.get("stage", STAGES[0]) and page_values() != state.get("page_values"):
+    # A last edit arrived together with the click on another stage. Apply the edit first.
+    state.stage = state.visible
+available = STAGES[:state.reached + 1]
+if state.get("stage") not in available:
+    state.stage = available[-1]
+
+with st.sidebar:
+    st.image(ROOT / "static/urochester-simon-white.svg", width=224)
+    st.markdown("### Time Series Workflow", help="Complete each step to reveal the next one. ✓ means complete.")
+    done = state.reached + (state.future is not None)
+    stage = st.radio("Stages", available, key="stage", label_visibility="collapsed",
+                     format_func=lambda name: name + (" ✓" if STAGES.index(name) < done else ""))
+    summary = st.empty()
+
+entered = state.get("visible") != stage
+state.visible, state.page_keys = stage, []
+target = state.series.target if state.series else ""
+st.header(stage, help=HELP["final"] if stage == TEST else None)
+[series_page, split_page, analysis_page, compare_page, test_page, future_page][STAGES.index(stage)]()
+state.page_values = page_values()
+
+# After the page, so that it shows the latest choices.
+if state.series:
+    text = f"**Series:** {state.series.label}"
+    if state.split:
+        folds, horizon, season = state.split
+        text += (f"  \n**Split:** {len(training_data())} training, {f'{folds} × ' if folds > 1 else ''}{horizon} validation, "
+                 f"{horizon} test  \n**Season:** m = {season}")
+    summary.caption(text)
+if entered:
+    # Streamlit keeps the scroll position, so a new stage could open in the middle.
+    st.html(f"""<script>/* {stage} */ document.querySelector('[data-testid="stMain"]')?.scrollTo(0, 0)</script>""",
+            unsafe_allow_javascript=True)

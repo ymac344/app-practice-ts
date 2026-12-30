@@ -13,6 +13,24 @@ from forecasting import (FAMILIES, FORMULAS, HIDDEN_MODELS, MODELS, NOTES, SIMUL
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def start(source=None):
+    app = AppTest.from_file(str(ROOT / "app.py"), default_timeout=120).run()
+    return app.radio(key="source").set_value(source).run() if source else app
+
+
+def click(app, label):
+    next(b for b in app.button if b.label == label).click().run()
+    assert not app.exception and not app.error
+    return app
+
+
+CONTINUE = ["Continue to the split", "Continue to the analysis", "Continue to the methods"]
+
+
+def stage(app, number):
+    return app.radio(key="stage").set_value(app.radio(key="stage").options[number - 1].removesuffix(" ✓")).run()
+
+
 @pytest.fixture
 def series():
     return prepare(pd.read_csv(ROOT / "data/daily_demand.csv").iloc[:100], "date", "units")
@@ -43,16 +61,38 @@ def test_invalid_series(series):
 
 
 def test_app():
-    app = AppTest.from_file(str(ROOT / "app.py"), default_timeout=120).run()
-    for label in ["Compare on validation data", "Reveal final test", "Forecast future periods"]:
-        assert not app.exception and not app.error
-        next(b for b in app.button if b.label == label).click().run()
-    assert not app.exception and not app.error
+    app = start()
+    assert len(app.radio(key="stage").options) == 1
+    for label in [*CONTINUE, "Compare on validation data", "Continue to the final test", "Reveal final test",
+                  "Continue to the forecast", "Forecast future periods"]:
+        click(app, label)
     assert len(app.session_state["runs"]) == 7
     assert len(app.session_state["final"]) == 14
     assert any(b.label == "Download forecast" for b in app.get("download_button"))
-    app.sidebar.slider[0].set_value(2).run()
+    assert all(o.endswith("✓") for o in app.radio(key="stage").options)
+    # Changing the split clears the results and hides the stages that need them.
+    stage(app, 2).slider(key="folds").set_value(2).run()
     assert not app.session_state["runs"] and app.session_state["final"] is None
+    assert len(app.radio(key="stage").options) == 4
+
+
+def test_choices_survive_a_visit_to_other_stages():
+    app = start()
+    for label in CONTINUE:
+        click(app, label)
+    app.multiselect(key="methods").set_value(["Mean", "AR"]).run()
+    next(n for n in app.number_input if n.label == "Past values (p)").set_value(3).run()
+    click(app, "Compare on validation data")
+    for number in (1, 2, 3, 4):
+        stage(app, number)
+        assert not app.exception and not app.error
+    assert app.multiselect(key="methods").value == ["Mean", "AR"]
+    assert next(n for n in app.number_input if n.label == "Past values (p)").value == 3
+    assert list(app.session_state["runs"]) == ["Mean", "AR"]
+    # A new series starts again from the first stage.
+    stage(app, 1).radio(key="source").set_value("Airline passengers").run()
+    assert len(app.radio(key="stage").options) == 1 and not app.session_state["runs"]
+
 
 def test_arimax_alignment_and_missing_inputs(series):
     x = pd.DataFrame({"promo": np.arange(len(series)) % 2}, index=series.index)
@@ -70,12 +110,14 @@ def test_arimax_alignment_and_missing_inputs(series):
 
 
 def test_arimax_app():
-    app = AppTest.from_file(str(ROOT / "app.py"), default_timeout=120).run()
-    assert set(HIDDEN_MODELS).isdisjoint(app.multiselect[0].options)
-    app.multiselect[0].set_value(["SARIMAX"]).run(timeout=120)
-    for label in ["Compare on validation data", "Reveal final test", "Forecast future periods"]:
-        next(b for b in app.button if b.label == label).click().run()
-        assert not app.exception and not app.error
+    app = start()
+    for label in CONTINUE:
+        click(app, label)
+    assert set(HIDDEN_MODELS).isdisjoint(app.multiselect(key="methods").options)
+    app.multiselect(key="methods").set_value(["SARIMAX"]).run()
+    for label in ["Compare on validation data", "Continue to the final test", "Reveal final test",
+                  "Continue to the forecast", "Forecast future periods"]:
+        click(app, label)
     assert app.session_state["future"].name == "SARIMAX"
 
 
@@ -105,10 +147,10 @@ def test_smoothing(series):
 
 
 def test_airline_app_with_every_method_and_rolling_windows():
-    app = AppTest.from_file(str(ROOT / "app.py"), default_timeout=120).run()
-    app.sidebar.radio[0].set_value("Airline passengers").run()
-    app.sidebar.slider[0].set_value(2).run()
-    app.multiselect[0].set_value([name for name in MODELS if name != "SARIMAX"]).run()
+    app = click(start("Airline passengers"), CONTINUE[0])
+    app.slider(key="folds").set_value(2).run()
+    click(click(app, CONTINUE[1]), CONTINUE[2])
+    app.multiselect(key="methods").set_value([name for name in MODELS if name != "SARIMAX"]).run()
     next(b for b in app.button if b.label == "Compare on validation data").click().run()
     assert not app.exception and not app.error
     assert len(app.session_state["runs"]) == len(MODELS) - 1
@@ -153,21 +195,21 @@ def test_simulated_series(model):
 
 
 def test_simulated_app_with_differencing():
-    app = AppTest.from_file(str(ROOT / "app.py"), default_timeout=120).run()
-    app.sidebar.radio[0].set_value("Simulated ARIMA series").run()
-    app.sidebar.selectbox[0].set_value("ARIMA(1,1,0)").run()
+    app = start("Simulated ARIMA series")
+    app.selectbox(key="simulated_model").set_value("ARIMA(1,1,0)").run()
+    click(click(app, CONTINUE[0]), CONTINUE[1])
     next(r for r in app.radio if r.label == "Differences (d)").set_value(2).run()
-    app.multiselect[0].set_value(["AR", "MA", "ARMA", "ARIMA"]).run()
+    click(app, CONTINUE[2])
+    app.multiselect(key="methods").set_value(["AR", "MA", "ARMA", "ARIMA"]).run()
     next(b for b in app.button if b.label == "Compare on validation data").click().run()
     assert not app.exception and not app.error
     assert list(app.session_state["arima"]) == ["AR", "MA", "ARMA", "ARIMA"]
 
 
 def test_upload_example_columns():
-    app = AppTest.from_file(str(ROOT / "app.py"), default_timeout=120).run()
-    app.sidebar.radio[0].set_value("Upload CSV or Excel").run()
+    app = start("Upload CSV or Excel")
     assert not app.exception and not app.error
-    assert app.sidebar.code[0].value.startswith("date,product,sales,promo")
+    assert app.code[0].value.startswith("date,product,sales,promo")
 
 
 def products():
@@ -193,14 +235,16 @@ def test_combine_rows():
 
 def test_filter_app(monkeypatch):
     monkeypatch.setattr(pd, "read_csv", lambda *args, **kwargs: products())
-    app = AppTest.from_file(str(ROOT / "app.py"), default_timeout=120).run()
-    box = lambda label: next(b for b in app.sidebar.selectbox if b.label == label)
-    assert any("120 rows were combined into 40 dates" in c.value for c in app.sidebar.caption)
+    app = start()
+    box = lambda label: next(b for b in app.selectbox if b.label == label)
+    assert any("120 rows were combined into 40 dates" in c.value for c in app.caption)
     box("Filter by (optional)").set_value("sku").run()
     box("Value of sku").set_value(3).run()
     assert not app.exception and not app.error
-    assert any("40 rows with sku = 3" in c.value for c in app.sidebar.caption)
-    app.multiselect[0].set_value(["Mean", "SARIMAX"]).run()
+    assert any("40 rows with sku = 3" in c.value for c in app.caption)
+    for label in CONTINUE:
+        click(app, label)
+    app.multiselect(key="methods").set_value(["Mean", "SARIMAX"]).run()
     features = next(m for m in app.multiselect if m.label == "SARIMAX features")
     assert features.options == ["price", "featured"]
     features.set_value(["featured"]).run()
@@ -239,16 +283,17 @@ def test_weekday_app(monkeypatch, holiday):
     dates = pd.date_range("2026-01-05", periods=80, freq="B")
     data = pd.DataFrame({"date": dates, "sales": 50 + dates.day_of_week * 5 + np.arange(80) % 3})
     monkeypatch.setattr(pd, "read_csv", lambda *args, **kwargs: data.drop(index=[10]) if holiday else data)
-    app = AppTest.from_file(str(ROOT / "app.py"), default_timeout=120).run()
+    app = start()
     if holiday:
-        assert "1 weekday missing (2026-01-19)" in app.sidebar.warning[0].value
-        assert not app.multiselect
-        app.sidebar.checkbox[0].check().run()
-        assert any("Added 1 weekday with sales = 0" in c.value for c in app.sidebar.caption)
+        assert "1 weekday missing (2026-01-19)" in app.warning[0].value
+        assert not any(b.label == CONTINUE[0] for b in app.button)
+        app.checkbox[0].check().run()
+        assert any("Added 1 weekday with sales = 0" in c.value for c in app.caption)
     else:
-        assert not app.sidebar.checkbox and not app.sidebar.warning
+        assert not app.checkbox and not app.warning
     assert not app.exception and not app.error
-    assert next(n for n in app.sidebar.number_input if "season" in n.label).value == 5
+    click(app, CONTINUE[0])
+    assert next(n for n in app.number_input if "season" in n.label).value == 5
     assert next(m for m in app.metric if m.label == "Frequency").value == "B"
 
 
@@ -257,8 +302,9 @@ def test_score_explanation():
     actual = pd.Series([100.0, 110, 120])
     result = scores(actual, pd.Series([105.0] * 3))
     assert [round(result[k], 1) for k in ("MAE", "RMSE", "Bias")] == [8.3, 9.6, -5.0]
-    app = AppTest.from_file(str(ROOT / "app.py"), default_timeout=120).run()
-    app.sidebar.slider[0].set_value(3).run()
+    app = start()
+    click(app, CONTINUE[0]).slider(key="folds").set_value(3).run()
+    click(click(app, CONTINUE[1]), CONTINUE[2])
     next(b for b in app.button if b.label == "Compare on validation data").click().run()
     assert not app.exception and not app.error
     assert any("all 3 × 14 = 42 validation errors" in m.value for m in app.markdown)

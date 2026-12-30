@@ -4,6 +4,10 @@ A no-code Streamlit forecasting lab for OMG411 Supply Chain Analytics at the Uni
 
 The app follows the time series section of Lecture 3, with the same methods, names, order and notation.
 
+## Layout
+
+As in ModelPractice, the sidebar lists the stages and the main screen shows one stage at a time. Complete a stage to reveal the next one. You can return to an earlier stage, and your choices stay. Changing the series starts again from the first stage. Changing the split or the methods clears the results.
+
 ## First exercise
 
 1. **Choose a series.** Start with **Daily demand**, a [synthetic year of sales](data/daily_demand.csv), or **Airline passengers**, the [monthly series](data/airline_passengers.csv) shown in the lecture. **Simulated ARIMA series** draws series from the models on the ARIMA family slides.
@@ -33,7 +37,7 @@ Each validation forecast covers H periods from one origin, so methods such as th
 
 - **Simple methods** are the mean of all history, naive, seasonal naive and drift.
 - **Exponential smoothing** includes simple exponential smoothing (SES), Holt, Holt with damped trend and additive Holt-Winters. SES starts from the first observation. Its α is either the value from 0.01 to 1 with the smallest squared one-period-ahead errors on the training data, or a value you set. The other methods estimate their parameters the same way, with statsmodels.
-- **The ARIMA family** is built in steps, as in the lecture: AR(p), MA(q), ARMA(p,q), ARIMA(p,d,q) and SARIMA. All of them share the same p, d and q controls, and each uses only its own terms. SARIMA adds P, D and Q, with the seasonal period from the sidebar. For a weekly cycle in daily data, try (1,1,1) with seasonal (1,0,0,7).
+- **The ARIMA family** is built in steps, as in the lecture: AR(p), MA(q), ARMA(p,q), ARIMA(p,d,q) and SARIMA. All of them share the same p, d and q controls, and each uses only its own terms. SARIMA adds P, D and Q, with the seasonal period from stage 2. For a weekly cycle in daily data, try (1,1,1) with seasonal (1,0,0,7).
 - **The constant c** is included by default, as in the lecture's equations. After one difference it is the average change per period, so the forecast can follow a trend. With two or more differences in total, it is left out. With c = 0, ARIMA(0,1,0) is the naive method and ARIMA(0,1,1) is simple exponential smoothing with θ1 = α − 1.
 - **AIC, BIC and the estimates** come from the first training window. Compare AIC and BIC only between models with the same d and D.
 - **SARIMAX** adds features to SARIMA, using the same controls. Set P, D and Q to 0 for a model without seasonal terms. Select numeric features whose future values are known at every forecast origin. Try comparing SARIMA with SARIMAX using the example promotion schedule. Validation uses the recorded feature values for each forecast date, so selecting information unavailable at the time leaks future information. For future forecasts, enter or paste planned values into the dated grid. The example starts with no promotions. Change a few entries to 1 and rerun to explore a different scenario.
