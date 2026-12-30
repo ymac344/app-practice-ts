@@ -2,18 +2,20 @@
 
 A no-code Streamlit forecasting lab for OMG411 Supply Chain Analytics at the University of Rochester’s Simon Business School.
 
+Open the app at [practice-ts.streamlit.app](https://practice-ts.streamlit.app/). For machine learning models, see its companion, [MLPractice](https://practice-ml.streamlit.app/).
+
 The app follows the time series section of Lecture 3, with the same methods, names, order and notation.
 
 ## Layout
 
-As in ModelPractice, the sidebar lists the stages and the main screen shows one stage at a time. Complete a stage to reveal the next one. You can return to an earlier stage, and your choices stay. Changing the series starts again from the first stage. Changing the split or the methods clears the results.
+As in [MLPractice](https://practice-ml.streamlit.app/), the sidebar lists the stages and the main screen shows one stage at a time. Complete a stage to reveal the next one. You can return to an earlier stage, and your choices stay. Changing the series starts again from the first stage. Changing the split or the methods clears the results.
 
 ## First exercise
 
 1. **Choose a series.** Start with **Daily demand**, a [synthetic year of sales](data/daily_demand.csv), or **Airline passengers**, the [monthly series](data/airline_passengers.csv) shown in the lecture. **E-retailer sales (Lecture 3)** has the [weekly sales of 44 products](data/README.md#e-retailer-sales-lecture-3): choose a product with the filter. **Simulated ARIMA series** draws series from the models on the ARIMA family slides.
 2. **Split the data.** Keep one validation window and the suggested season (m = 7 for daily data, 12 for monthly data).
 3. **Analyze the series.** Look at the time plot, the seasonal plot, the autocorrelation and the decomposition. Is there a trend? Is there a season? **Differencing** shows the series and its autocorrelation before and after taking differences.
-4. **Compare methods.** Start with the four simple methods, exponential smoothing, Holt-Winters and ARIMA. Each method has a card, as in ModelPractice: select it, open **How it works**, follow the links to the documentation, and set its parameters. In the card of simple exponential smoothing, see how α changes the errors and the weights. Choose **Compare on validation data**. Does any method beat the best simple one? For ARIMA models, compare candidates by AIC and BIC too. By default, the app picks the parameters of every method. To try your own, choose **Set them myself** in the card of the method, and see whether they beat the automatic ones.
+4. **Compare methods.** Start with the four simple methods, exponential smoothing, Holt-Winters and ARIMA. Each method has a card, as in MLPractice: select it, open **How it works**, follow the links to the documentation, and set its parameters. In the card of simple exponential smoothing, see how α changes the errors and the weights. Choose **Compare on validation data**. Does any method beat the best simple one? For ARIMA models, compare candidates by AIC and BIC too. By default, the app picks the parameters of every method. To try your own, choose **Set them myself** in the card of the method, and see whether they beat the automatic ones.
 5. **Final test.** Pick one method and **Reveal final test**. Is the error similar to the validation error? After seeing this window, treat further experiments on the same data as exploratory.
 6. **Forecast the future.** The method is refitted on all observed data. Download the forecasts before refreshing. Results live in the Streamlit session.
 
@@ -81,7 +83,7 @@ For forecasting tests install pytest and run `python -m pytest -q tests/test_for
 
 ## Original app
 
-The original ModelPractice workflow remains available separately via `requirements-explanatory.txt` and `./run_explanatory.sh`. Its [guide](EXPLANATORY_GUIDE.md), deployment scripts and model archives apply only to that workflow.
+The original MLPractice workflow remains available separately via `requirements-explanatory.txt` and `./run_explanatory.sh`. Its [guide](EXPLANATORY_GUIDE.md), deployment scripts and model archives apply only to that workflow.
 
 ## License
 

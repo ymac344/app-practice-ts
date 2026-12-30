@@ -35,6 +35,8 @@ h2, h3 {letter-spacing:-.025em}
 [data-testid="stCaptionContainer"] {opacity:1 !important}
 [data-testid="stCaptionContainer"] p {color:#3f547b}
 [data-testid="stSidebar"] [data-testid="stCaptionContainer"] p {color:#d7e6ff; font-size:12px}
+.st-key-app_about [data-testid="stExpanderDetails"] p {font-size:14px}
+.st-key-app_about [data-testid="stExpanderDetails"] [data-testid="stCaptionContainer"] p {font-size:13px}
 [data-testid="stSidebar"] [data-testid="stRadio"] label {padding-block:3px}
 [data-testid="stSidebar"] [data-testid="stRadio"] label:has(input:checked) p {
     color:#ffd82b; font-weight:700

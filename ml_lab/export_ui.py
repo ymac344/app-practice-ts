@@ -35,7 +35,7 @@ def archive_controls():
     st.download_button(
         "Download project ZIP",
         data=lambda: archive_bytes(project, work, activity, plots),
-        file_name=name + "_ModelPractice.zip",
+        file_name=name + "_MLPractice.zip",
         mime="application/zip",
         key="sidebar_download_zip",
         width="stretch",

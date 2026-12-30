@@ -217,7 +217,7 @@ def read_project(payload):
             raise ValueError("Project reload data exceeds 200 MB.")
         meta = json.loads(archive.read(members[0]))
         if meta["format"] != FORMAT:
-            raise ValueError("Unsupported ModelPractice version.")
+            raise ValueError("Unsupported MLPractice version.")
         state = decode(json.loads(archive.read(members[1])))
         history = meta.get("activity", [])
         if not isinstance(history, list) or any(

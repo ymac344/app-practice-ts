@@ -1,4 +1,4 @@
-# ModelPractice guide
+# MLPractice guide
 
 See the [README](README.md) for setup and a first project.
 
@@ -192,7 +192,7 @@ The training target distribution marks the prediction with a dashed line and sho
 
 ### Project activity log
 
-ModelPractice records saved workflow actions in the background. Dataset selection, split setup, applied preprocessing, graph changes, training, final evaluation, and batch predictions are recorded. Unapplied widget edits are not recorded as completed actions. Open `activity.log` in the project ZIP or read `projects/<project-id>/activity.log`. This UTF-8 file is updated with successful saves and retained when the project is reopened or an older snapshot is selected. Permanently deleting a project also deletes its activity log. Existing projects recover history from their saved snapshot descriptions.
+MLPractice records saved workflow actions in the background. Dataset selection, split setup, applied preprocessing, graph changes, training, final evaluation, and batch predictions are recorded. Unapplied widget edits are not recorded as completed actions. Open `activity.log` in the project ZIP or read `projects/<project-id>/activity.log`. This UTF-8 file is updated with successful saves and retained when the project is reopened or an older snapshot is selected. Permanently deleting a project also deletes its activity log. Existing projects recover history from their saved snapshot descriptions.
 
 ### Fully connected neural networks
 

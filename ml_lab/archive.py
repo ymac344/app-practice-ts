@@ -14,11 +14,11 @@ from ml_lab.preprocess import transform_splits, write_csv
 from ml_lab.report import report, render_plots
 
 ROOT = Path(__file__).parent
-GUIDE = """ModelPractice project
+GUIDE = """MLPractice project
 
 Start with report.xlsx. It summarizes the current workflow, experiments and plots.
 Read activity.log for the complete timestamped history.
-To resume, choose Load project in ModelPractice and upload this entire ZIP.
+To resume, choose Load project in MLPractice and upload this entire ZIP.
 Keep project/ intact. JSON files restore settings and data. PNG files preserve previous charts.
 Saved scores are retained. Models are refitted from their recorded settings.
 

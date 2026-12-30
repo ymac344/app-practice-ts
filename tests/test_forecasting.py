@@ -491,3 +491,11 @@ def test_retail_app():
     for label in ["Compare on validation data", "Continue to the final test", "Reveal final test", "Continue to the forecast"]:
         click(app, label)
     assert list(app.session_state["runs"]) == ["Naive", "ARIMA", "SARIMAX"]
+
+
+def test_about_the_app():
+    app = start()
+    about = next(e for e in app.sidebar.expander if e.label == "About the app")
+    text = " ".join(m.value for m in [*about.markdown, *about.caption])
+    assert "https://practice-ml.streamlit.app/" in text and "MIT License" in text
+    assert "(https://github.com/ymac344/-App-TimeSeriesPractice)" in text

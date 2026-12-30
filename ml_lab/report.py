@@ -1,4 +1,4 @@
-"""Readable Excel report for a ModelPractice project."""
+"""Readable Excel report for a MLPractice project."""
 
 from io import BytesIO
 import json
@@ -76,7 +76,7 @@ def report(project, state, settings, raw, processed, images, activity):
             widths.append(width)
             ws.column_dimensions[get_column_letter(i)].width = width
         ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=max(2, n))
-        cell = cell_at(ws, 1, 1, "ModelPractice   /   " + name)
+        cell = cell_at(ws, 1, 1, "MLPractice   /   " + name)
         cell.font = Font(size=15, bold=True, color="FFFFFF")
         cell.fill = PatternFill("solid", fgColor=navy)
         cell.alignment = Alignment(vertical="center", indent=1)

@@ -1,4 +1,4 @@
-"""Schema-driven local prediction desk for exported ModelPractice pipelines."""
+"""Schema-driven local prediction desk for exported MLPractice pipelines."""
 from pathlib import Path
 from datetime import datetime, timezone
 import hashlib
@@ -11,10 +11,10 @@ from ml_lab.artifacts import load_bundle, predict_batch, drift_report
 from ml_lab.engine import read_table
 
 ROOT=Path(__file__).parent
-st.set_page_config(page_title='Prediction Desk · ModelPractice',page_icon='🔎',layout='wide')
+st.set_page_config(page_title='Prediction Desk · MLPractice',page_icon='🔎',layout='wide')
 st.title('Prediction Desk')
 st.caption('Regression and classification · Inputs defined by your model')
-st.markdown('Load a pipeline from ModelPractice and predict one observation or a batch.')
+st.markdown('Load a pipeline from MLPractice and predict one observation or a batch.')
 S=st.session_state
 for key,value in {'deployed':None,'deployment_id':None,'events':[],'next_id':1}.items():
     if key not in S:S[key]=value
@@ -41,7 +41,7 @@ def log_frame():
 
 with st.sidebar:
     st.header('Launch a model')
-    upload=st.file_uploader('Model bundle from ModelPractice',type=['zip'],help='Choose a trusted exported ZIP containing the fitted pipeline and its manifest.')
+    upload=st.file_uploader('Model bundle from MLPractice',type=['zip'],help='Choose a trusted exported ZIP containing the fitted pipeline and its manifest.')
     if st.button('Launch uploaded model',disabled=upload is None,type='primary'):
         try:activate(upload.getvalue());st.success('Model launched. New prediction log started.')
         except Exception as e:st.error(str(e))
@@ -52,7 +52,7 @@ with st.sidebar:
     st.caption('Local demonstration. Logs live in this browser session; export before refresh. No persistent service, authentication or automatic retraining is configured.')
 
 if S.deployed is None:
-    st.info('Upload the model ZIP exported from ModelPractice and click Launch uploaded model.')
+    st.info('Upload the model ZIP exported from MLPractice and click Launch uploaded model.')
     st.stop()
 model,meta=S.deployed
 st.caption(f"Active pipeline: {meta['model']} · Target: {meta['target']} ({meta['task']}) · Required inputs: {len(meta['features'])} · Model ID: {S.deployment_id}")

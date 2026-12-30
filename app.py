@@ -1069,6 +1069,18 @@ with st.sidebar:
     stage = st.radio("Stages", available, key="stage", label_visibility="collapsed",
                      format_func=lambda name: name + (" ✓" if STAGES.index(name) < done else ""))
     summary = st.empty()
+    with st.expander("About the app", icon=":material/info:", key="app_about"):
+        st.markdown("**TimeSeriesPractice**")
+        st.caption("An interactive lab for exploring time series and comparing forecasting methods. "
+                   "Its companion, [MLPractice](https://practice-ml.streamlit.app/), covers machine learning models.")
+        st.markdown("**OMG411 · Supply Chain Analytics**")
+        st.markdown("[University of Rochester](https://www.rochester.edu/)  \n[Simon Business School](https://simon.rochester.edu/)")
+        st.markdown("**Instructor**  \n[Yaron Shaposhnik](https://yaronshap.github.io/)")
+        st.markdown("**Licensing**")
+        st.caption(f"TimeSeriesPractice is released under the [MIT License]({REPOSITORY}/LICENSE). The university logo and the "
+                   f"[e-retailer sales dataset]({REPOSITORY}/data/README.md#e-retailer-sales-lecture-3) are excluded. "
+                   "Third-party components retain their own licenses.")
+        st.markdown(f"[Source code]({REPOSITORY.removesuffix('/blob/main')})")
 
 entered = state.get("visible") != stage
 state.visible, state.page_keys = stage, []

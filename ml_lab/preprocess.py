@@ -1,4 +1,4 @@
-"""Run python preprocess.py from an extracted ModelPractice project.
+"""Run python preprocess.py from an extracted MLPractice project.
 
 Fit preprocessing on training rows only. Apply that same transformer to
 validation and test rows. The target is carried through separately.

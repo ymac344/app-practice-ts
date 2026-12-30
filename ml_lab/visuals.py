@@ -1,4 +1,4 @@
-"""ModelPractice presentation inspired by the University of Rochester Brand Center."""
+"""MLPractice presentation inspired by the University of Rochester Brand Center."""
 
 from urllib.parse import quote
 
@@ -73,7 +73,7 @@ h2, h3 {letter-spacing:-.025em}
 # A decorative fitted curve and points over interlocking chevrons.
 BANNER = """
 <div class="mp-banner">
-  <div><h1>ModelPractice</h1><p>Train, evaluate, and predict with ML models.</p></div>
+  <div><h1>MLPractice</h1><p>Train, evaluate, and predict with ML models.</p></div>
   <span aria-hidden="true"></span>
 </div>
 """
