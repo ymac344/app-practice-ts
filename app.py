@@ -29,6 +29,37 @@ EXAMPLES = {
     "Airline passengers": ("airline_passengers.csv", "The example from the lecture: monthly passengers in thousands, 1949 to 1960."),
 }
 SIMULATION = "Simulated ARIMA series"
+REPOSITORY = "https://github.com/ymac344/-App-TimeSeriesPractice/blob/main"
+# Shown behind the question mark next to each dataset.
+ABOUT = {
+    "Daily demand": f"""**Daily demand**
+
+Simulated daily unit sales in 2025 (365 days), with a rising trend, a weekly season and three-day promotions.
+
+- **Columns:** `date`, `units`, `promotion` (1 on promotion days)
+- **Source:** simulated for this course, not real sales. [How it was made]({REPOSITORY}/data/README.md#daily-demand)""",
+    "Airline passengers": """**Airline passengers**
+
+Monthly totals of international airline passengers, in thousands, from January 1949 to December 1960 (144 months). \
+It has a clear trend and a yearly season. This is the example from the lecture.
+
+- **Columns:** `month`, `passengers`
+- **Source:** Box, Jenkins and Reinsel, *Time Series Analysis, Forecasting and Control*, series G. \
+[Dataset page](https://search.r-project.org/R/refmans/datasets/html/AirPassengers.html)""",
+    SIMULATION: f"""**Simulated ARIMA series**
+
+Series of 100 periods drawn from the models on the lecture's ARIMA family slides: AR, MA, ARMA, ARIMA and SARIMA. \
+You know the true model, so you can check whether the plots point to it.
+
+- **Columns:** `week` or `month`, `sales`
+- **Source:** simulated by this app, not real sales. [How they are made]({REPOSITORY}/README.md#simulated-arima-series)
+- **The models:** [Hyndman and Athanasopoulos, chapter 9](https://otexts.com/fpp3/arima.html)""",
+}
+UPLOAD_EXAMPLE = """date,sales,promotion
+2027-01-04,120,0
+2027-01-11,135,1
+2027-01-18,118,0
+"""
 
 
 def chart(actual, predictions=None):
@@ -122,7 +153,13 @@ def download(label, frame, filename):
 with st.sidebar:
     st.image(ROOT / "static/urochester-simon-white.svg", width=224)
     st.markdown("### 1 · Choose a series")
-    source = st.radio("Data source", [*EXAMPLES, SIMULATION, "Upload CSV or Excel"])
+    with st.container(key="datasets"):
+        # The question marks line up with the options: STYLES gives both the same row height.
+        options, information = st.columns([6, 1], gap="small")
+        source = options.radio("Data source", [*EXAMPLES, SIMULATION, "Upload CSV or Excel"], label_visibility="collapsed")
+        for i, (name, text) in enumerate(ABOUT.items()):
+            with information.popover("", icon=":material/help:", type="tertiary", help=f"About {name}", key=f"about{i}"):
+                st.markdown(text)
     if source in EXAMPLES:
         filename, description = EXAMPLES[source]
         data = pd.read_csv(ROOT / "data" / filename)
@@ -138,7 +175,12 @@ with st.sidebar:
                    "differencing. Which model would you choose?")
         st.download_button("Download example", data.to_csv(index=False), "simulated_series.csv")
     else:
-        file = st.file_uploader("One row per timestamp", type=["csv", "xlsx"])
+        st.markdown("**Example of the columns**")
+        st.code(UPLOAD_EXAMPLE, language=None)
+        st.caption("One row per period, with evenly spaced dates and at least 16 rows. You need a date column and a numeric "
+                   "column to forecast. Other numeric columns, such as `promotion`, are optional and used only by SARIMAX. "
+                   "You can use other column names: you choose the columns after the upload.")
+        file = st.file_uploader("Your file", type=["csv", "xlsx"])
         if not file:
             st.stop()
         try:

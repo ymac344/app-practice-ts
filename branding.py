@@ -45,6 +45,17 @@ h2, h3 {letter-spacing:-.025em}
 [data-testid="stSidebar"] [data-testid="stDownloadButton"] button:hover {
     background:#ffe95f; border-color:#ffe95f
 }
+.st-key-datasets [data-testid="stHorizontalBlock"] {flex-wrap:nowrap; align-items:flex-start}
+.st-key-datasets [data-testid="stColumn"] {min-width:0}
+.st-key-datasets [data-testid="stRadio"] [role="radiogroup"] {gap:0}
+.st-key-datasets [data-testid="stRadio"] label {height:32px; padding-block:0; align-items:center; white-space:nowrap}
+.st-key-datasets [data-testid="stColumn"]:last-child [data-testid="stVerticalBlock"] {gap:0}
+.st-key-datasets [data-testid="stPopover"] button {height:32px; min-height:32px; padding:0; color:#d7e6ff}
+.st-key-datasets [data-testid="stColumn"]:last-child {margin-top:-5px}
+.st-key-datasets [data-testid="stPopover"] button div[aria-hidden="true"] {display:none}
+[data-testid="stPopoverBody"] {max-width:min(400px, 90vw)}
+[data-testid="stPopoverBody"], [data-testid="stPopoverBody"] p, [data-testid="stPopoverBody"] li {color:white; font-size:14px}
+.st-key-datasets [data-testid="stPopover"] button:hover {color:#ffd82b}
 .mp-banner {
     container-type:inline-size; display:flex; align-items:center; position:relative; isolation:isolate; overflow:hidden;
     background:#001e5f; color:white; border-bottom:5px solid #ffd82b;

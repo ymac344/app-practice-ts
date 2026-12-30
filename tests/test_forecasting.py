@@ -159,3 +159,10 @@ def test_simulated_app_with_differencing():
     next(b for b in app.button if b.label == "Compare on validation data").click().run()
     assert not app.exception and not app.error
     assert list(app.session_state["arima"]) == ["AR", "MA", "ARMA", "ARIMA"]
+
+
+def test_upload_example_columns():
+    app = AppTest.from_file(str(ROOT / "app.py"), default_timeout=120).run()
+    app.sidebar.radio[0].set_value("Upload CSV or Excel").run()
+    assert not app.exception and not app.error
+    assert app.sidebar.code[0].value.startswith("date,sales,promotion")
