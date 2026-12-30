@@ -119,6 +119,57 @@ def combine(frame, date, target):
     return result.rename_axis(date).reset_index()
 
 
+def infer_frequency(index):
+    if len(index) < 3:
+        return None
+    with pd.option_context("future.infer_freq_returns_offset", True):
+        return pd.infer_freq(index)
+
+
+def missing_dates(index):
+    """Dates that an evenly spaced series would have between the first and the last one, and whether it skips weekends."""
+    index = pd.DatetimeIndex(index).unique().sort_values()
+    if len(index) < 3 or infer_frequency(index):
+        return index[:0], False
+    daily = (index == index.normalize()).all()
+    months = np.gcd.reduce(np.diff(index.year * 12 + index.month))
+    weekdays = False
+    if daily and (index.day == 1).all():
+        step = pd.offsets.MonthBegin(int(months))
+    elif daily and index.is_month_end.all():
+        step = pd.offsets.MonthEnd(int(months))
+    else:
+        # The largest step that reaches every date.
+        gap = pd.Timedelta(int(np.gcd.reduce(np.diff(index.as_unit("ns").asi8))), unit="ns")
+        # No weekend dates at all: the business is closed on weekends, so they are not missing.
+        weekdays = bool(daily and gap == pd.Timedelta(days=1) and (index.day_of_week < 5).all())
+        if (index[-1] - index[0]) / gap > 20_000:
+            raise ValueError("The dates are too irregular to fill. Aggregate them into days, weeks or months first.")
+        step = pd.offsets.BDay() if weekdays else gap
+    return pd.date_range(index[0], index[-1], freq=step).difference(index), weekdays
+
+
+def binary_columns(frame):
+    """Columns with only 0 and 1, such as a promotion flag."""
+    numeric = frame.select_dtypes(include=["number", "bool"])
+    return [c for c in numeric if numeric[c].dropna().isin([0, 1]).all()]
+
+
+def fill_zeros(frame, date, target, missing, flags):
+    """Add the missing dates with a target of zero. Flags become 0, and other columns keep their previous value."""
+    filled = frame.set_index(date)
+    filled = filled.reindex(filled.index.union(missing))
+    added = filled.index.isin(missing)
+    others = [c for c in filled if c != target]
+    zeros = [target, *(c for c in others if c in flags)]
+    filled.loc[added, zeros] = 0.0
+    previous = filled.ffill()
+    for c in others:
+        if c not in flags:
+            filled.loc[added, c] = previous.loc[added, c]
+    return filled.rename_axis(date).reset_index()
+
+
 def prepare(frame, date, target):
     index, values = parse(frame, date, target)
     if index.has_duplicates:
@@ -126,8 +177,7 @@ def prepare(frame, date, target):
     series = pd.Series(values, index=index, name="actual").sort_index()
     if len(series) < 16:
         raise ValueError("Provide at least 16 observations.")
-    with pd.option_context("future.infer_freq_returns_offset", True):
-        freq = pd.infer_freq(series.index)
+    freq = infer_frequency(series.index)
     if not freq:
         raise ValueError("Dates must be evenly spaced. Check for missing periods or mixed frequencies.")
     return series.asfreq(freq).rename_axis("date")

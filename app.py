@@ -12,8 +12,8 @@ from statsmodels.tsa.stattools import acf
 
 from branding import BANNER, STYLES, NAVY, BLUE
 from forecasting import (ALPHAS, ARIMA_MODELS, FAMILIES, FORMULAS, MODELS, NOTES, SIMULATED, Settings, backtest,
-                         best_alpha, combine, default_target, difference, forecast, future_dates, prepare, scores, ses, simulate,
-                         smoothing_parameters)
+                         best_alpha, binary_columns, combine, default_target, difference, fill_zeros, forecast,
+                         future_dates, missing_dates, prepare, scores, ses, simulate, smoothing_parameters)
 
 ROOT = Path(__file__).parent
 st.set_page_config(page_title="TimeSeriesPractice", page_icon="📈", layout="wide")
@@ -100,8 +100,8 @@ def split_chart(training, y, horizon, folds):
 def seasonal_chart(training, season, freq):
     """The same data folded by season, with one line per season."""
     index = training.index
-    if freq == "D" and season == 7:
-        position, labels = index.day_of_week, ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+    if (freq, season) in (("D", 7), ("B", 5)):
+        position, labels = index.day_of_week, ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][:season]
     elif freq[0] == "M" and season == 12:
         position, labels = index.month - 1, ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
                                              "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
@@ -178,7 +178,7 @@ with st.sidebar:
     else:
         st.markdown("**Example of the columns**")
         st.code(UPLOAD_EXAMPLE, language=None)
-        st.caption("You need a date column and a numeric column to forecast, with at least 16 evenly spaced dates. "
+        st.caption("You need a date column and a numeric column to forecast, with at least 16 dates. If dates are missing, you can add zeros. "
                    "`product` is optional: use it to filter the rows. `promo` is optional too: SARIMAX can use it. "
                    "You can use other column names: you choose the columns after the upload.")
         file = st.file_uploader("Your file", type=["csv", "xlsx"])
@@ -208,6 +208,7 @@ with st.sidebar:
         value = st.selectbox(f"Value of {filter_column}", values)
         data = data[data[filter_column] == value]
     rows = len(data)
+    flags = binary_columns(data)
     try:
         data = combine(data, date, target)
         combined = len(data) < rows
@@ -216,6 +217,20 @@ with st.sidebar:
                        "Other numeric columns, which SARIMAX can use, are simple averages.")
         elif filter_column is not None:
             st.caption(f"Using the {rows:,} rows with {filter_column} = {value}.")
+        missing, weekdays = missing_dates(data[date])
+        if len(missing):
+            count = f"{len(missing):,} {'weekday' if weekdays else 'date'}{'s' * (len(missing) > 1)}"
+            first = ", ".join(f"{day:%Y-%m-%d}" for day in missing[:3]) + (", …" if len(missing) > 3 else "")
+            if not st.checkbox("Add zeros for missing dates",
+                               help="Use this if a missing date means no sales. If the sales were not recorded, zeros are "
+                                    "wrong: correct the file instead."):
+                st.warning(f"The dates are not evenly spaced: {count} missing ({first}). "
+                           "Add zeros, or correct the file, to continue.")
+                st.stop()
+            data = fill_zeros(data, date, target, missing, flags)
+            st.caption(f"**Added {count} with {target} = 0** ({first}). On these dates, columns with only 0 and 1 get 0, "
+                       "and other numeric columns, such as a price, keep their previous value."
+                       + (" Weekends are not added, because the data has none." if weekdays else ""))
         y = prepare(data, date, target)
     except (ValueError, TypeError) as exc:
         st.error(str(exc) + (f" These checks use only the rows with {filter_column} = {value}." if filter_column is not None else ""))

@@ -7,7 +7,7 @@ import pytest
 from streamlit.testing.v1 import AppTest
 
 from forecasting import (FAMILIES, FORMULAS, HIDDEN_MODELS, MODELS, NOTES, SIMULATED, Settings, arima_label, backtest,
-                         best_alpha, combine, default_target, difference, forecast, prepare, ses, simulate, smoothing_parameters)
+                         best_alpha, binary_columns, combine, default_target, difference, fill_zeros, forecast, missing_dates, prepare, ses, simulate, smoothing_parameters)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -207,3 +207,45 @@ def test_filter_app(monkeypatch):
     assert not app.exception and not app.error
     assert 30 <= app.session_state["runs"]["Mean"].iloc[0] <= 33
     assert "SARIMAX" in app.session_state["runs"]
+
+
+@pytest.mark.parametrize("freq", ["D", "B", "W-MON", "2W-MON", "MS", "ME", "QS", "h"])
+def test_missing_dates(freq):
+    dates = pd.date_range("2026-01-05", periods=60, freq=freq)
+    missing, weekdays = missing_dates(dates)
+    assert not len(missing)
+    gone = dates[[10, 11, 30]]
+    missing, weekdays = missing_dates(dates.difference(gone))
+    assert missing.equals(gone) and weekdays == (freq == "B")
+
+
+def test_fill_zeros():
+    dates = pd.date_range("2026-01-05", periods=40, freq="B")
+    data = pd.DataFrame({"date": dates, "sales": 10.0, "price": np.arange(40.0), "promo": 1})
+    short = data.drop(index=[5, 20])
+    missing, _ = missing_dates(short["date"])
+    filled = fill_zeros(combine(short, "date", "sales"), "date", "sales", missing, binary_columns(short))
+    assert filled["date"].tolist() == dates.tolist()
+    assert filled.loc[5, ["sales", "price", "promo"]].tolist() == [0, 4, 0]
+    y = prepare(filled, "date", "sales")
+    assert y.index.freqstr == "B" and forecast(y, 10, "Mean", Settings()).index.day_of_week.max() == 4
+    with pytest.raises(ValueError, match="too irregular"):
+        missing_dates(pd.to_datetime(["2026-01-01 00:00:01", "2026-03-01 10:00:00", "2026-05-01 07:03:07"]))
+
+
+@pytest.mark.parametrize("holiday", [False, True])
+def test_weekday_app(monkeypatch, holiday):
+    dates = pd.date_range("2026-01-05", periods=80, freq="B")
+    data = pd.DataFrame({"date": dates, "sales": 50 + dates.day_of_week * 5 + np.arange(80) % 3})
+    monkeypatch.setattr(pd, "read_csv", lambda *args, **kwargs: data.drop(index=[10]) if holiday else data)
+    app = AppTest.from_file(str(ROOT / "app.py"), default_timeout=120).run()
+    if holiday:
+        assert "1 weekday missing (2026-01-19)" in app.sidebar.warning[0].value
+        assert not app.multiselect
+        app.sidebar.checkbox[0].check().run()
+        assert any("Added 1 weekday with sales = 0" in c.value for c in app.sidebar.caption)
+    else:
+        assert not app.sidebar.checkbox and not app.sidebar.warning
+    assert not app.exception and not app.error
+    assert next(n for n in app.sidebar.number_input if "season" in n.label).value == 5
+    assert next(m for m in app.metric if m.label == "Frequency").value == "B"
