@@ -7,7 +7,8 @@ import pytest
 from streamlit.testing.v1 import AppTest
 
 from forecasting import (FAMILIES, FORMULAS, HIDDEN_MODELS, MODELS, NOTES, SIMULATED, Settings, arima_label, backtest,
-                         best_alpha, binary_columns, combine, default_target, difference, fill_zeros, forecast, missing_dates, prepare, ses, simulate, smoothing_parameters)
+                         best_alpha, binary_columns, combine, default_target, difference, fill_zeros,
+                         forecast, missing_dates, prepare, scores, ses, simulate, smoothing_parameters)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -249,3 +250,18 @@ def test_weekday_app(monkeypatch, holiday):
     assert not app.exception and not app.error
     assert next(n for n in app.sidebar.number_input if "season" in n.label).value == 5
     assert next(m for m in app.metric if m.label == "Frequency").value == "B"
+
+
+def test_score_explanation():
+    # The example behind the question mark.
+    actual = pd.Series([100.0, 110, 120])
+    result = scores(actual, pd.Series([105.0] * 3))
+    assert [round(result[k], 1) for k in ("MAE", "RMSE", "Bias")] == [8.3, 9.6, -5.0]
+    app = AppTest.from_file(str(ROOT / "app.py"), default_timeout=120).run()
+    app.sidebar.slider[0].set_value(3).run()
+    next(b for b in app.button if b.label == "Compare on validation data").click().run()
+    assert not app.exception and not app.error
+    assert any("all 3 × 14 = 42 validation errors" in m.value for m in app.markdown)
+    best = app.session_state["runs"][next(s for s in app.selectbox if s.label == "Show the calculation for").value]
+    mae = (best - prepare(pd.read_csv(ROOT / "data/daily_demand.csv"), "date", "units").loc[best.index]).abs().mean()
+    assert any("MAE" in f.value and f"= {mae:.2f}" in f.value for f in app.latex)

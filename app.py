@@ -55,6 +55,39 @@ You know the true model, so you can check whether the plots point to it.
 - **Source:** simulated by this app, not real sales. [How they are made]({REPOSITORY}/README.md#simulated-arima-series)
 - **The models:** [Hyndman and Athanasopoulos, chapter 9](https://otexts.com/fpp3/arima.html)""",
 }
+HELP = {
+    "windows": """A window is a block of **h** consecutive periods that we forecast at once.
+
+- **One window**, as in the lecture: train on the past, validate on the next h periods, and test on the last h.
+- **More windows** give temporal cross-validation. The model is refitted before each window, using only past data. \
+The comparison depends less on one unusual period, but the first training set is shorter.
+
+The last window is always the final test. It isn't counted here.""",
+    "horizon": """**h** is the number of periods in each validation window and in the final test.
+
+All h periods are forecast from the same starting point, without seeing the actual values in between. \
+This is why simple exponential smoothing gives a flat line.""",
+    "season": """**m** is the number of periods until the pattern repeats.
+
+- **7** for daily data with a weekly pattern, **5** for weekdays only
+- **12** for monthly data with a yearly pattern
+- **52** for weekly data, or 4 with less than two years of training data
+
+It doesn't change the split. Seasonal naive, Holt-Winters, SARIMA, SARIMAX and Prophet use it, and so do the plots.""",
+    "scores": """The error of each period is **forecast − actual**.
+
+Example: actual sales are 100, 110 and 120, and the forecast is 105 each time. The errors are 5, −5 and −15.
+
+- **MAE** = (5 + 5 + 15) / 3 = 8.3, the average size of an error. The table is sorted by it.
+- **RMSE** = √((25 + 25 + 225) / 3) = 9.6. It penalizes large errors more.
+- **Bias** = (5 − 5 − 15) / 3 = −5. Negative means that we forecast too low on average.
+
+With several validation windows, the errors of all periods are pooled, and each score is computed once.""",
+    "final": """The last h periods stay hidden while you compare methods.
+
+The method that you choose is refitted on everything before the test, including the validation data. \
+It then forecasts the last h periods, and the scores are computed in the same way as for validation.""",
+}
 UPLOAD_EXAMPLE = """date,product,sales,promo
 2027-01-04,A,120,0
 2027-01-04,B,80,0
@@ -95,6 +128,50 @@ def split_chart(training, y, horizon, folds):
                            yref="paper", yanchor="bottom", text=label, showarrow=False)
     fig.update_layout(height=330, margin=dict(l=5, r=5, t=55, b=5), showlegend=False, yaxis_title=str(target))
     st.plotly_chart(fig, width="stretch")
+
+
+def score_diagram(y, horizon, folds):
+    """One row per fit: the periods that the model is fitted on, and the periods that it forecasts."""
+    n = len(y)
+    rows = [(f"Validation {i + 1}" if folds > 1 else "Validation", n - (folds + 1 - i) * horizon) for i in range(folds)]
+    rows.append(("Final test", n - horizon))
+    # Cut most of the training periods, so that the forecasts are wide enough to see.
+    left = max(0, n - int((folds + 1) * horizon * 2.2))
+    fig = go.Figure()
+    for name, end in rows:
+        kind = "Final test" if name == "Final test" else "Validation"
+        fig.add_bar(y=[name], x=[end - left], base=left, orientation="h", marker_color=SETS["Training"],
+                    text=f"Fit on periods 1–{end}", textposition="inside", insidetextanchor="middle",
+                    textfont_color=NAVY, showlegend=False,
+                    hovertemplate=f"Fit: {y.index[0]:%Y-%m-%d} to {y.index[end - 1]:%Y-%m-%d}<extra></extra>")
+        fig.add_bar(y=[name], x=[horizon], base=end, orientation="h", marker_color=SETS[kind], showlegend=False,
+                    hovertemplate=f"Forecast: {y.index[end]:%Y-%m-%d} to {y.index[end + horizon - 1]:%Y-%m-%d}<extra></extra>")
+        fig.add_annotation(x=end + horizon, y=name, xanchor="left", showarrow=False, xshift=6,
+                           text=f"Forecast {end + 1}–{end + horizon} → {'test' if kind == 'Final test' else 'validation'} errors")
+    fig.update_yaxes(autorange="reversed")
+    fig.update_xaxes(range=[left, n + (n - left) * 0.45], visible=False)  # The labels give the periods.
+    show(fig, height=50 + 42 * len(rows), barmode="stack", bargap=0.35)
+
+
+def score_example(y, prediction, horizon):
+    """The scores of one method, computed step by step from its errors."""
+    actual = y.loc[prediction.index]
+    errors = prediction - actual
+    n = len(errors)
+    rows = pd.DataFrame({"Actual": actual, "Forecast": prediction, "Error": errors, "|Error|": errors.abs(),
+                         "Error²": errors ** 2})
+    if n > horizon:
+        rows.insert(0, "Window", np.arange(n) // horizon + 1)
+    rows.index = rows.index.strftime("%Y-%m-%d %H:%M" if (rows.index != rows.index.normalize()).any() else "%Y-%m-%d")
+    st.dataframe(rows.style.format("{:.2f}", subset=rows.columns.drop("Window", errors="ignore")), width="stretch", height=250)
+    total = {"abs": errors.abs().sum(), "square": (errors ** 2).sum(), "sum": errors.sum()}
+    result = scores(y, prediction)
+    for column, formula in zip(st.columns(3), [
+        rf"\text{{MAE}} = \frac{{\sum |e|}}{{n}} = \frac{{{total['abs']:.2f}}}{{{n}}} = {result['MAE']:.2f}",
+        rf"\text{{RMSE}} = \sqrt{{\frac{{\sum e^2}}{{n}}}} = \sqrt{{\frac{{{total['square']:.2f}}}{{{n}}}}} = {result['RMSE']:.2f}",
+        rf"\text{{Bias}} = \frac{{\sum e}}{{n}} = \frac{{{total['sum']:.2f}}}{{{n}}} = {result['Bias']:.2f}",
+    ]):
+        column.latex(formula)
 
 
 def seasonal_chart(training, season, freq):
@@ -239,19 +316,16 @@ with st.sidebar:
     st.markdown("### 2 · Split the data")
     freq = y.index.freqstr
     folds = st.slider("Validation windows", 1, 5, 1,
-                      help="One window is the training, validation and test split from the lecture. "
-                           "More windows give temporal cross-validation: the model is refitted before each window, "
-                           "using only past data, and the errors are pooled.")
+                      help=HELP["windows"])
     limit = min(365, (len(y) - 8) // (folds + 1))
     usual = {"M": 12, "Q": 4}.get(freq[0], 14)
-    horizon = st.number_input("Periods per window (h)", 1, limit, min(usual, limit))
+    horizon = st.number_input("Periods per window (h)", 1, limit, min(usual, limit), help=HELP["horizon"])
     training = y.iloc[:-(folds + 1) * horizon]
     default = {"D": 7, "B": 5, "h": 24, "W": 52, "M": 12, "Q": 4}.get(freq[0], 7)
     if freq[0] == "W" and len(training) < 2 * default:
         default = 4  # Too short for a yearly season, which needs two full years of training data.
     season = st.number_input("Periods in a season (m)", 2, 365, min(default, len(training) // 2),
-                             help="For weekly patterns in daily data use 7. For annual patterns in monthly data use 12. "
-                                  "For weekly data use 52, or 4 if there are less than two years of training data.")
+                             help=HELP["season"])
     st.caption("The final test stays hidden while you compare methods. Changing settings clears the results.")
 
 st.subheader("2 · Split the data")
@@ -425,6 +499,7 @@ for issue in state.issues:
     st.warning(issue)
 if not state.runs:
     st.stop()
+st.markdown("**Validation scores**", help=HELP["scores"])
 table = pd.DataFrame({name: scores(y, pred) for name, pred in state.runs.items()}).T.sort_values("MAE")
 st.dataframe(table.style.format("{:.2f}"), width="stretch",
              column_config={"_index": st.column_config.Column("Method", width=240)})
@@ -434,6 +509,21 @@ others = [name for name in table.index if name not in simple]
 if simple and others:
     st.markdown(f"**Benchmark:** the best simple method is {simple[0]}, with MAE {table.MAE[simple[0]]:.2f}. "
                 f"The best other method is {others[0]}, with MAE {table.MAE[others[0]]:.2f}.")
+with st.expander("How are the scores computed?", expanded=True):
+    score_diagram(y, horizon, folds)
+    pooled = f"all {folds} × {horizon} = {folds * horizon}" if folds > 1 else f"the {horizon}"
+    st.markdown(f"""
+1. **Fit** the method on the green periods. This estimates its parameters, such as α, φ and θ. Each row is a new fit.
+2. **Forecast** the next {horizon} periods from one starting point, without seeing their actual values.
+3. **Compare** with the actual values. The validation scores use {pooled} validation errors. \
+The test scores use the {horizon} test errors, only for the method that you choose in step 5.
+""")
+    st.caption("The app does not report training scores. In exponential smoothing and ARIMA, the errors on the training data "
+               "are one period ahead, and they are used to estimate the parameters. They are usually smaller than "
+               f"errors up to {horizon} periods ahead, so the two are not comparable.")
+    st.markdown("**Example with your data**")
+    example_name = st.selectbox("Show the calculation for", table.index)
+    score_example(y, state.runs[example_name], horizon)
 validation = y.loc[next(iter(state.runs.values())).index]
 chart(validation, state.runs)
 comparison = pd.DataFrame({"Observed": validation, **state.runs})
@@ -454,7 +544,7 @@ if state.arima:
                    "Use them only to compare models with the same d and D. Φ and Θ are the seasonal terms.")
 download("Download validation predictions", comparison, "validation.csv")
 
-st.subheader("5 · Final test")
+st.subheader("5 · Final test", help=HELP["final"])
 chosen = st.selectbox("Method to take forward", table.index, disabled=state.final is not None)
 if state.final is None:
     st.caption("Choose one method using the validation errors. It is refitted on the training and validation data, then tested once.")
@@ -472,6 +562,10 @@ for col, (label, value) in zip(st.columns(3), metrics.items()):
     col.metric("Test " + label, f"{value:.2f}")
 st.caption(f"Validation MAE was {table.MAE[test.name]:.2f}. Is the test error similar? If not, examine the data: did something change?")
 chart(y.iloc[-horizon:], {test.name: test})
+with st.expander("How are the test scores computed?"):
+    st.markdown(f"{test.name} was refitted on periods 1–{len(y) - horizon}. It then forecast periods "
+                f"{len(y) - horizon + 1}–{len(y)}.")
+    score_example(y, test, horizon)
 download("Download test results", pd.DataFrame({"Observed": y.loc[test.index], test.name: test,
          "Error": test - y.loc[test.index]}), "test.csv")
 st.subheader("6 · Forecast the future")
