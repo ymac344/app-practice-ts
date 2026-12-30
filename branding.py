@@ -54,6 +54,7 @@ h2, h3 {letter-spacing:-.025em}
 .st-key-datasets [data-testid="stColumn"]:last-child {margin-top:-5px}
 .st-key-datasets [data-testid="stPopover"] button div[aria-hidden="true"] {display:none}
 [data-testid="stPopoverBody"] {max-width:min(400px, 90vw)}
+[data-testid="stPopoverBody"]:has(.katex) {max-width:min(740px, 90vw)}
 [data-testid="stPopoverBody"] p, [data-testid="stPopoverBody"] li {font-size:14px}
 .st-key-datasets [data-testid="stPopover"] button:hover {color:#003eff}
 .mp-banner {

@@ -82,6 +82,14 @@ LONG_SEASON = 24  # Longer seasons, such as 52 weeks, make SARIMA slow, so the s
 MAX_LAGS = 120  # The longest seasonal memory that SARIMA can fit in reasonable time.
 
 
+# The parameters of the smoothing methods that statsmodels fits, and their names in the lecture.
+SMOOTHING = {
+    "Holt": {"smoothing_level": "α (level)", "smoothing_trend": "β (trend)"},
+    "Holt with damped trend": {"smoothing_level": "α (level)", "smoothing_trend": "β (trend)", "damping_trend": "φ (damping)"},
+    "Holt-Winters": {"smoothing_level": "α (level)", "smoothing_trend": "β (trend)", "smoothing_seasonal": "γ (season)"},
+}
+
+
 @dataclass(frozen=True)
 class Settings:
     season: int = 7
@@ -91,6 +99,7 @@ class Settings:
     constant: bool = True  # c in the ARIMA equations
     flexibility: float = 0.05
     alpha: float | None = None  # None: keep the value with the smallest squared errors
+    smoothing: tuple | None = None  # The same for the other smoothing methods, in the order of SMOOTHING
 
 
 def parse(frame, date, target):
@@ -248,23 +257,21 @@ def best_alpha(y):
     return float(ALPHAS[np.argmin(ses(y, ALPHAS)[1])])
 
 
-def smoothing_fit(y, name, season):
+def smoothing_fit(y, name, cfg):
+    """Fit by least squares. Parameters that the student sets stay fixed, and only the starting values are estimated."""
+    season = cfg.season
+    fixed = {} if cfg.smoothing is None else dict(zip(SMOOTHING[name], cfg.smoothing, strict=True))
     return ExponentialSmoothing(y, trend="add", damped_trend=name == "Holt with damped trend",
                                 seasonal="add" if name == "Holt-Winters" else None,
-                                seasonal_periods=season if name == "Holt-Winters" else None).fit()
+                                seasonal_periods=season if name == "Holt-Winters" else None).fit(**fixed)
 
 
 def smoothing_parameters(y, name, cfg):
     """Smoothing parameters in the lecture's notation."""
     if name == "Simple exponential smoothing":
         return {"α (level)": cfg.alpha if cfg.alpha is not None else best_alpha(y)}
-    params = smoothing_fit(y, name, cfg.season).params
-    result = {"α (level)": params["smoothing_level"], "β (trend)": params["smoothing_trend"]}
-    if name == "Holt with damped trend":
-        result["φ (damping)"] = params["damping_trend"]
-    if name == "Holt-Winters":
-        result["γ (season)"] = params["smoothing_seasonal"]
-    return result
+    params = smoothing_fit(y, name, cfg).params
+    return {label: params[key] for key, label in SMOOTHING[name].items()}
 
 
 def arimax_inputs(x, history, dates):
@@ -547,7 +554,7 @@ def forecast(y, n, name, cfg, x=None):
         alpha = cfg.alpha if cfg.alpha is not None else best_alpha(y)
         result = np.repeat(ses(y, [alpha])[0], n)
     elif name in ("Holt", "Holt with damped trend", "Holt-Winters"):
-        result = smoothing_fit(y, name, s).forecast(n)
+        result = smoothing_fit(y, name, cfg).forecast(n)
     elif name in ARIMA_MODELS:
         train_x, future_x = arimax_inputs(x, y.index, dates) if name == "SARIMAX" else (None, None)
         fit = arima_fit(y, name, cfg, train_x)

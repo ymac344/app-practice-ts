@@ -1,5 +1,6 @@
 """Run with streamlit run app.py."""
 import hashlib
+import inspect
 from pathlib import Path
 from typing import Any, NamedTuple
 import warnings
@@ -13,7 +14,7 @@ from statsmodels.tsa.seasonal import seasonal_decompose
 from statsmodels.tsa.stattools import acf
 
 from branding import BANNER, STYLES, NAVY, BLUE
-from forecasting import (ALPHAS, ARIMA_MODELS, FAMILIES, FLEXIBILITIES, FORMULAS, MODELS, NOTES, SIMULATED, Settings, backtest,
+from forecasting import (ALPHAS, ARIMA_MODELS, FAMILIES, FLEXIBILITIES, FORMULAS, MODELS, NOTES, SIMULATED, SMOOTHING, Settings, backtest,
                          best_alpha, binary_columns, combine, default_target, difference, fill_zeros, forecast,
                          future_dates, missing_dates, prepare, scores, ses, simulate, smoothing_parameters,
                          tune_arima, tune_prophet)
@@ -24,6 +25,24 @@ st.html(STYLES)
 st.html(BANNER)
 state = st.session_state
 SES = "Simple exponential smoothing"
+DEFAULT_METHODS = [*FAMILIES["Simple methods"], SES, "Holt-Winters", "ARIMA"]
+AUTOMATIC, MANUAL = "Automatic", "Set them myself"
+# The smallest and largest value, the step and the first value of each slider.
+SLIDERS = {"α": (0.05, 1.0, 0.05, 0.4), "β": (0.0, 1.0, 0.05, 0.1), "φ": (0.8, 0.98, 0.02, 0.9), "γ": (0.0, 1.0, 0.05, 0.1)}
+# The simple methods and simple exponential smoothing are computed by this app, so their cards link to the code too.
+OWN_CODE = [*FAMILIES["Simple methods"], SES]
+BOOK = "https://otexts.com/fpp3"
+STATSMODELS = "https://www.statsmodels.org/stable/generated/statsmodels.tsa"
+LINKS = {
+    **{name: {"Explanation": f"{BOOK}/simple-methods.html"} for name in FAMILIES["Simple methods"]},
+    SES: {"Explanation": f"{BOOK}/ses.html"},
+    **{name: {"Documentation": f"{STATSMODELS}.holtwinters.ExponentialSmoothing.html", "Explanation": f"{BOOK}/{page}.html"}
+       for name, page in {"Holt": "holt", "Holt with damped trend": "holt", "Holt-Winters": "holt-winters"}.items()},
+    **{name: {"Documentation": f"{STATSMODELS}.arima.model.ARIMA.html", "Explanation": f"{BOOK}/{page}.html"}
+       for name, page in {"AR": "AR", "MA": "MA", "ARMA": "non-seasonal-arima", "ARIMA": "non-seasonal-arima",
+                          "SARIMA": "seasonal-arima", "SARIMAX": "regarima"}.items()},
+    "Prophet": {"Documentation": "https://meta.github.io/prophet/docs/quick_start.html", "Explanation": f"{BOOK}/prophet.html"},
+}
 PALETTE = [BLUE, "#D57A00", "#008678", "#9345BC", "#B33F62", "#5F6B7A", "#7A4B14", "#2E9E2E"]
 # The colors of the training, validation and test sets in the slides.
 SETS = {"Training": "#8FCF9B", "Validation": "#FFD82B", "Final test": "#8C8C8C"}
@@ -115,6 +134,12 @@ In SARIMA(1,1,1)(1,0,0), the first numbers are p, d, q and the next ones are P, 
     "alpha": """**α** (alpha) is between 0 and 1. It is the weight of the most recent observation.
 
 A high α reacts quickly to changes. A low α averages over more of the past.""",
+    "smoothing": """The weights of the most recent data. Values close to 1 react quickly, and values close to 0 change slowly.
+
+- **α** (alpha): for the level
+- **β** (beta): for the trend
+- **γ** (gamma): for the season
+- **φ** (phi): not a weight, but how much of the trend remains after each period. With φ = 0.9, 90% remains""",
     "MAE": "Mean absolute error: the average size of an error, in the units of the series.",
     "RMSE": "Root mean squared error: like MAE, but large errors count more. It is in the units of the series.",
     "Bias": "The average of forecast minus actual. Positive means that the forecasts are too high on average.",
@@ -138,15 +163,26 @@ and keeps the value with the lowest MAE. This is temporal cross-validation insid
 The method that you choose is refitted on everything before the test, including the validation data. \
 It then forecasts the last h periods, and the scores are computed in the same way as for validation.""",
 }
+SYMBOLS = {  # Below the formula of each method.
+    "Simple methods": "y: observations. ŷ: forecasts. T: last period in the training set. h: periods ahead. "
+                      "m: periods in a season. For more than one season ahead, the last season repeats.",
+    "Exponential smoothing": "y: observations. ŷ: forecasts. h: periods ahead. m: periods in a season. "
+                             "ℓ, b and s: level, trend and season, each updated every period by exponential smoothing. "
+                             "α, β and γ: their weights on the most recent data. φ: how much of the trend remains each period.",
+    "The ARIMA family": "y: observations. c: a constant. φ: weights of past values. θ: weights of past errors. e: errors. "
+                        "SARIMA adds the same terms in steps of a season.",
+    "Time series with features": "y: observations. x: features. β: effect of each feature. n: what the features do not explain.",
+    "Additional models": "g: trend. s: season. h: holidays, which this app does not use. ε: error.",
+}
 ORDERS = {  # Label, largest value, and the text behind the question mark.
-    "Past values (p)": (4, "How many past values the model uses. With p = 2, it uses the last two values."),
-    "Differences (d)": (2, "How many times to replace the series by its changes from period to period. "
+    "p": ("Past values (p)", 4, "How many past values the model uses. With p = 2, it uses the last two values."),
+    "d": ("Differences (d)", 2, "How many times to replace the series by its changes from period to period. "
                            "d = 1 removes a trend. d = 0 keeps the series as it is."),
-    "Past errors (q)": (4, "How many past errors the model uses. With q = 1, it uses the error of the last forecast."),
-    "Seasonal past values (P)": (4, "Like p, but in steps of a season. With P = 1 and m = 7, it uses the value of 7 periods ago."),
-    "Seasonal differences (D)": (2, "Like d, but against the same period in the last season. With D = 1 and m = 12, "
+    "q": ("Past errors (q)", 4, "How many past errors the model uses. With q = 1, it uses the error of the last forecast."),
+    "P": ("Seasonal past values (P)", 4, "Like p, but in steps of a season. With P = 1 and m = 7, it uses the value of 7 periods ago."),
+    "D": ("Seasonal differences (D)", 2, "Like d, but against the same period in the last season. With D = 1 and m = 12, "
                                     "each value is replaced by its change from 12 periods ago."),
-    "Seasonal past errors (Q)": (4, "Like q, but in steps of a season. With Q = 1 and m = 7, it uses the error of 7 periods ago."),
+    "Q": ("Seasonal past errors (Q)", 4, "Like q, but in steps of a season. With Q = 1 and m = 7, it uses the error of 7 periods ago."),
 }
 # What the frequency codes of pandas mean: how often, the unit for longer steps, and the date of each period.
 FREQUENCIES = {
@@ -187,7 +223,7 @@ class Split(NamedTuple):
 class Setup(NamedTuple):
     signature: tuple
     x: pd.DataFrame | None
-    cfg: Settings
+    settings: dict
 
 
 def frequency_help(code):
@@ -373,7 +409,7 @@ def tune(y, name, cfg, horizon, x=None):
 
 def settings_for(name):
     """The settings of a method: the ones that the app found, or the student's own."""
-    return state.tuned[name][0] if name in state.tuned else state.setup.cfg
+    return state.tuned[name][0] if name in state.tuned else state.setup.settings[name]
 
 
 def download(label, frame, filename):
@@ -641,7 +677,7 @@ def analysis_page():
 
     with difference_tab:
         d_shown = keep(st.radio, "Differences (d)", [1, 2], key="differences", default=1, horizontal=True,
-                       help=ORDERS["Differences (d)"][1])
+                       help=ORDERS["d"][2])
         changes = difference(training, d_shown)
         for column, title, series in zip(st.columns(2), ["Original series, y(t)", f"After {d_shown} difference{'s' * (d_shown > 1)}, y′(t)"],
                                          [training, changes]):
@@ -657,116 +693,179 @@ def analysis_page():
         open_stage(3)
 
 
+def code_link(name):
+    """The lines of this app that compute a method."""
+    lines, first = inspect.getsourcelines(forecast)
+    offset = next(i for i, line in enumerate(lines) if f'name == "{name}":' in line)
+    return f"{REPOSITORY}/forecasting.py#L{first + offset}"
+
+
+def method_details(name):
+    """When to use a method, its formula and the symbols."""
+    if name in NOTES:
+        st.markdown(NOTES[name])
+    if name in FORMULAS:
+        st.latex(r"\small " + FORMULAS[name])
+    family = next(f for f, names in FAMILIES.items() if name in names)
+    st.markdown(SYMBOLS[family])
+    if name == "ARIMA":
+        st.markdown("**Compared to exponential smoothing:** some ARIMA models are methods we already know. With c = 0, "
+                    "ARIMA(0,1,0) is the naive method, and ARIMA(0,1,1) with θ1 = α − 1 is simple exponential smoothing.")
+
+
+def alpha_settings(training):
+    """The settings of simple exponential smoothing. Returns α, or None for the automatic value."""
+    automatic, alpha = best_alpha(training), None
+    if keep(st.radio, "Choose α", [AUTOMATIC, "Set it myself"], key="alpha_choice", default=AUTOMATIC,
+            horizontal=True, help=HELP["alpha"]) == AUTOMATIC:
+        st.caption(f"The app keeps the α with the smallest squared errors on the training data: {automatic:.2f}.")
+    else:
+        alpha = keep(st.slider, "α", 0.05, 1.0, step=0.05, key="alpha", default=0.4)
+    shown = automatic if alpha is None else alpha
+    with st.expander("How does α change the errors and the weights?"):
+        left, right = st.columns(2)
+        with left:
+            st.markdown("**Error for each α** (RMSE, one period ahead, training data)", help=HELP["RMSE"])
+            errors = ses(training, ALPHAS)[1]
+            fig = go.Figure(go.Scatter(x=ALPHAS, y=errors, line=dict(color=BLUE), name="RMSE"))
+            fig.add_scatter(x=[shown], y=ses(training, [shown])[1], mode="markers",
+                            marker=dict(color="#D57A00", size=12), name=f"α = {shown:.2f}")
+            show(fig, height=280, xaxis_title="α", yaxis_title="RMSE", legend=dict(orientation="h", y=1.15))
+        with right:
+            st.markdown("**Weight of each past observation**")
+            weights = {f"α = {v:.2f}": [v * (1 - v) ** j for j in range(6)]
+                       for v in sorted({0.2, 0.4, 0.6, 0.8, shown})}
+            rows = ["y(T)", *[f"y(T−{j})" for j in range(1, 6)]]
+            st.dataframe(pd.DataFrame(weights, index=rows).style.format("{:.4f}"), width="stretch")
+        st.caption(f"The smallest error is at α = {automatic:.2f}. With α = 1 we get the naive method. "
+                   "With α close to 0, the forecast barely moves. A high best α means that recent values matter most.")
+        st.caption("Choosing α is like hyperparameter tuning, for example of the tree depth. Each prediction uses only past "
+                   "data, so this is close to temporal cross-validation, one step ahead. The first prediction is the first observation.")
+    return alpha
+
+
+def smoothing_settings(name):
+    """The settings of the other smoothing methods. Returns their parameters, or None for the automatic values."""
+    letters = [label[0] for label in SMOOTHING[name].values()]
+    listed = f"{', '.join(letters[:-1])} and {letters[-1]}"
+    if keep(st.radio, f"Choose {listed}", [AUTOMATIC, MANUAL], key=f"{name} choice", default=AUTOMATIC,
+            horizontal=True, help=HELP["smoothing"]) == AUTOMATIC:
+        st.caption(f"The app keeps the {listed} with the smallest squared errors on the training data. It shows them with the results.")
+        return None
+    return tuple(keep(column.slider, label, low, high, step=step, key=f"{name} {label}", default=value)
+                 for column, label in zip(st.columns(len(letters)), SMOOTHING[name].values())
+                 for low, high, step, value in [SLIDERS[label[0]]])
+
+
+def arima_settings(name):
+    """The orders that the method uses. Returns whether to search for them, the orders, and whether to include c."""
+    letters = {"AR": "p", "MA": "q", "ARMA": "pq", "ARIMA": "pdq"}.get(name, "pdqPDQ")
+    listed = ", ".join(letters[:-1]) + (" and " if len(letters) > 1 else "") + letters[-1]
+    manual = "Set it myself" if len(letters) == 1 else MANUAL
+    automatic = keep(st.radio, f"Choose {listed}", [AUTOMATIC, manual], key=f"{name} choice", default=AUTOMATIC,
+                     horizontal=True, help=HELP["auto_arima"]) == AUTOMATIC
+    orders = {"p": 1, "d": 1, "q": 1, "P": 1, "D": 0, "Q": 0}
+    if automatic:
+        st.caption(f"The app chooses {listed} on the training data, by AICc.")
+    else:
+        for start in range(0, len(letters), 3):
+            for column, letter in zip(st.columns(3), letters[start:start + 3]):
+                label, largest, text = ORDERS[letter]
+                # AR, MA and ARMA need at least one of each of their terms.
+                orders[letter] = keep(column.number_input, label, int(name in ("AR", "MA", "ARMA")), largest,
+                                      key=f"{name} {letter}", default=orders[letter], help=text)
+    constant = keep(st.checkbox, "Include the constant c", key=f"{name} constant", default=True,
+                    help="After one difference, c is the average change per period, so the forecast can follow a trend. "
+                         "With two or more differences in total, the app leaves c out.")
+    return automatic, {"order": tuple(orders[k] for k in "pdq"), "seasonal": tuple(orders[k] for k in "PDQ"), "constant": constant}
+
+
+def prophet_settings():
+    if keep(st.radio, "Choose the trend flexibility", [AUTOMATIC, "Set it myself"], key="Prophet choice",
+            default=AUTOMATIC, horizontal=True, help=HELP["auto_prophet"]) == AUTOMATIC:
+        st.caption("The app chooses it by forecasting later parts of the training data.")
+        return True, {}
+    return False, {"flexibility": keep(st.select_slider, "Trend flexibility", FLEXIBILITIES, key="flexibility", default=0.05)}
+
+
+def feature_settings():
+    """The features of SARIMAX, by date. Returns None if there are none."""
+    data, date = state.series.data, state.series.date
+    available = [c for c in data.select_dtypes(include="number")
+                 if c not in (date, state.series.target, state.series.filter_column)]
+    predictors = keep(st.multiselect, "Features", available, key=f"features {state.series_id}",
+                      default=["promotion"] if state.series.source == "Daily demand" and "promotion" in available else [])
+    st.caption("Use only features whose future values are known when you forecast, such as a planned promotion."
+               + (" Each date has the average of its rows." if state.series.combined else ""))
+    if not predictors:
+        st.info("SARIMAX needs a numeric column in addition to the date and target. Other methods can run without it.")
+        return None
+    x = data[predictors].copy()
+    x.index = pd.DatetimeIndex(pd.to_datetime(data[date], utc=True)).tz_localize(None)
+    return x.sort_index()
+
+
+def method_card(name, training, season):
+    """One method: select it, read about it, and set its parameters. Returns None if it is not selected."""
+    with st.container(border=True):
+        with st.container(horizontal=True, vertical_alignment="center", gap="small"):
+            selected = keep(st.checkbox, f"**{name}**", key=f"use {name}", default=name in DEFAULT_METHODS)
+            with st.popover("How it works", type="tertiary", key=f"details {name}"):
+                method_details(name)
+            links = {**LINKS[name], **({"Code": code_link(name)} if name in OWN_CODE else {})}
+            st.caption(" · ".join(f"[{label}]({url})" for label, url in links.items()), width="content")
+        st.markdown(MODELS[name])
+        if not selected:
+            return None
+        automatic, values, x = False, {}, None
+        if name == SES:
+            values = {"alpha": alpha_settings(training)}
+        elif name in SMOOTHING:
+            values = {"smoothing": smoothing_settings(name)}
+        elif name in ARIMA_MODELS:
+            if name == "SARIMAX":
+                x = feature_settings()
+            automatic, values = arima_settings(name)
+        elif name == "Prophet":
+            automatic, values = prophet_settings()
+        elif name != "Seasonal naive":
+            st.caption("No parameters to set.")
+        if name in ("Seasonal naive", "Holt-Winters", "SARIMA", "SARIMAX", "Prophet"):
+            st.caption(f"It uses the season from step 2, m = {season}.")
+        return Settings(season=season, **values), automatic, x
+
+
 def compare_page():
-    y, data, date = state.series.y, state.series.data, state.series.date
+    y = state.series.y
     folds, horizon, season = state.split
     training = training_data()
-    selected = keep(st.multiselect, "Methods", list(MODELS), key="methods",
-                    default=[*FAMILIES["Simple methods"], SES, "Holt-Winters", "ARIMA"],
-                    help="In the order of the lecture. The simple methods are also good benchmarks.\n\n" + HELP["models"])
-    x = None
-    if "SARIMAX" in selected:
-        available = [c for c in data.select_dtypes(include="number")
-                     if c not in (date, state.series.target, state.series.filter_column)]
-        st.caption("Use only features whose future values are known when you forecast, such as a planned promotion."
-                   + (" Each date has the average of its rows." if state.series.combined else ""))
-        predictors = keep(st.multiselect, "SARIMAX features", available, key=f"features {state.series_id}",
-                          default=["promotion"] if state.series.source == "Daily demand" and "promotion" in available else [])
-        if predictors:
-            x = data[predictors].copy()
-            x.index = pd.DatetimeIndex(pd.to_datetime(data[date], utc=True)).tz_localize(None)
-            x = x.sort_index()
-        else:
-            st.info("SARIMAX needs a numeric column in addition to the date and target. Other models can run without it.")
-    with st.expander("Methods and formulas"):
-        for family, names in FAMILIES.items():
-            if chosen_names := [name for name in names if name in selected]:
-                st.markdown(f"#### {family}")
-                for name in chosen_names:
-                    st.markdown(f"**{name}** · {MODELS[name]}" + (f"  \n{NOTES[name]}" if name in NOTES else ""))
-                    if name in FORMULAS:
-                        st.latex(FORMULAS[name])
-        st.caption("y: observations. ŷ: forecasts. T: last period in the training set. h: periods ahead. m: periods in a season. "
-                   "ℓ, b and s: level, trend and season, each updated every period by exponential smoothing. "
-                   "e: errors. For more than one season ahead, the last season repeats.")
-        if any(name in ARIMA_MODELS for name in selected):
-            st.markdown("**Compared to exponential smoothing** · Some ARIMA models are methods we already know. With c = 0, "
-                        "ARIMA(0,1,0) is the naive method, and ARIMA(0,1,1) with θ1 = α − 1 is simple exponential smoothing.")
-
-    alpha = None
-    if SES in selected:
-        with st.expander("Exponential smoothing: which α?"):
-            automatic = best_alpha(training)
-            if keep(st.radio, "Choose α", ["Smallest squared errors on the training data", "Set it myself"],
-                        key="alpha_choice", default="Smallest squared errors on the training data",
-                        horizontal=True, help=HELP["alpha"]) == "Set it myself":
-                alpha = keep(st.slider, "α", 0.05, 1.0, step=0.05, key="alpha", default=0.4)
-            shown = automatic if alpha is None else alpha
-            left, right = st.columns(2)
-            with left:
-                st.markdown("**Error for each α** (RMSE, one period ahead, training data)", help=HELP["RMSE"])
-                errors = ses(training, ALPHAS)[1]
-                fig = go.Figure(go.Scatter(x=ALPHAS, y=errors, line=dict(color=BLUE), name="RMSE"))
-                fig.add_scatter(x=[shown], y=ses(training, [shown])[1], mode="markers",
-                                marker=dict(color="#D57A00", size=12), name=f"α = {shown:.2f}")
-                show(fig, height=280, xaxis_title="α", yaxis_title="RMSE", legend=dict(orientation="h", y=1.15))
-            with right:
-                st.markdown("**Weight of each past observation**")
-                weights = {f"α = {v:.2f}": [v * (1 - v) ** j for j in range(6)]
-                           for v in sorted({0.2, 0.4, 0.6, 0.8, shown})}
-                rows = ["y(T)", *[f"y(T−{j})" for j in range(1, 6)]]
-                st.dataframe(pd.DataFrame(weights, index=rows).style.format("{:.4f}"), width="stretch")
-            st.caption(f"The smallest error is at α = {automatic:.2f}. With α = 1 we get the naive method. "
-                       "With α close to 0, the forecast barely moves. A high best α means that recent values matter most.")
-            st.caption("Choosing α is like hyperparameter tuning, for example of the tree depth. Each prediction uses only past "
-                       "data, so this is close to temporal cross-validation, one step ahead. The first prediction is the first observation.")
-
-    with st.expander("Settings for ARIMA and Prophet: automatic or by hand"):
-        def order(labels, defaults):
-            return tuple(keep(col.number_input, label, 0, ORDERS[label][0], key=label, default=value, help=ORDERS[label][1])
-                         for col, label, value in zip(st.columns(3), labels, defaults))
-
-        manual, automatic = "Set them myself", "Automatic"
-        st.markdown("**The ARIMA family and SARIMAX**")
-        auto_arima = keep(st.radio, "Choose p, d, q and P, D, Q", [automatic, manual], key="arima_choice", default=automatic,
-                          horizontal=True, help=HELP["auto_arima"]) == automatic
-        regular, seasonal = (1, 1, 1), (1, 0, 0)
-        if auto_arima:
-            st.caption("The app chooses the orders of each method on the training data, by AICc. It shows them with the results.")
-        else:
-            regular = order(list(ORDERS)[:3], regular)
-            seasonal = order(list(ORDERS)[3:], seasonal)
-        constant = keep(st.checkbox, "Include the constant c", key="constant", default=True,
-                               help="After one difference, c is the average change per period, so the forecast can follow a trend. "
-                                    "With two or more differences in total, the app leaves c out.")
-        st.caption("AR uses only p, MA only q, and ARMA uses p and q. ARIMA adds d. P, D and Q apply to SARIMA and SARIMAX.")
-        st.markdown("**Prophet**")
-        auto_prophet = keep(st.radio, "Choose the trend flexibility", [automatic, "Set it myself"], key="prophet_choice",
-                            default=automatic, horizontal=True, help=HELP["auto_prophet"]) == automatic
-        flexibility = 0.05
-        if auto_prophet:
-            st.caption("The app chooses it by forecasting later parts of the training data. It shows the value with the results.")
-        else:
-            flexibility = keep(st.select_slider, "Prophet trend flexibility", FLEXIBILITIES, key="flexibility",
-                               default=flexibility)
-    cfg = Settings(season=season, order=regular, seasonal=seasonal, constant=constant, flexibility=flexibility, alpha=alpha)
-    signature = (tuple(selected), None if x is None else x.to_csv(), cfg, auto_arima, auto_prophet)
+    st.caption("Select the methods to compare. The simple methods are also good benchmarks. "
+               "Each method has its own settings. Changing them clears the results.")
+    chosen, x = {}, None
+    for family, names in FAMILIES.items():
+        st.markdown(f"#### {family}", help=HELP["models"] if family == "The ARIMA family" else None)
+        for name in names:
+            if card := method_card(name, training, season):
+                chosen[name] = card[:2]
+                x = card[2] if name == "SARIMAX" else x
+    selected = list(chosen)
+    signature = (tuple(chosen.items()), None if x is None else x.to_csv())
     if state.setup is None or state.setup.signature != signature:
         changed = state.setup is not None
-        state.setup = Setup(signature, x, cfg)
+        state.setup = Setup(signature, x, {name: cfg for name, (cfg, _) in chosen.items()})
         clear_results()
         if changed:
             st.rerun()
 
     if st.button("Compare on validation data", type="primary", disabled=not selected):
         clear_results()
-        for name in selected:
+        for name, (cfg, automatic) in chosen.items():
             with st.spinner(f"Fitting {name}…"), warnings.catch_warnings(record=True) as notes:
                 warnings.simplefilter("ignore", pd.errors.Pandas4Warning)
                 # Routine: statsmodels only reports which values its search started from.
                 warnings.filterwarnings("ignore", message=".*starting.*parameters|.*starting seasonal")
                 try:
-                    if auto_arima and name in ARIMA_MODELS or auto_prophet and name == "Prophet":
+                    if automatic:
                         try:
                             state.tuned[name] = tune(training, name, cfg, horizon, x if name == "SARIMAX" else None)
                         except ValueError as exc:  # Continue with the default settings.
@@ -842,7 +941,7 @@ def compare_page():
             st.dataframe(pd.DataFrame(state.parameters).T.style.format("{:.3f}", na_rep=""), width="stretch",
                          column_config={"_index": st.column_config.Column("Method", width=240)})
             st.caption("Estimated on the training data. The software keeps the values with the smallest squared errors, "
-                       "unless you set α yourself.")
+                       "unless you set them yourself.")
     if state.arima:
         with st.expander("ARIMA models: AIC, BIC and estimates"):
             left, right = st.columns(2)

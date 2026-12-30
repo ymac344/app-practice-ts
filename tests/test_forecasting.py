@@ -25,6 +25,15 @@ def click(app, label):
     return app
 
 
+def choose(app, names):
+    """Select these methods and no others."""
+    for name in MODELS:
+        box = app.checkbox(key=f"use {name}")
+        if box.value != (name in names):
+            box.set_value(name in names).run()
+    assert not app.exception and not app.error
+
+
 CONTINUE = ["Continue to the split", "Continue to the analysis", "Continue to the methods"]
 
 
@@ -81,15 +90,15 @@ def test_choices_survive_a_visit_to_other_stages():
     app = start()
     for label in CONTINUE:
         click(app, label)
-    app.multiselect(key="methods").set_value(["Mean", "AR"]).run()
-    app.radio(key="arima_choice").set_value("Set them myself").run()
-    next(n for n in app.number_input if n.label == "Past values (p)").set_value(3).run()
+    choose(app, ["Mean", "AR"])
+    app.radio(key="AR choice").set_value("Set it myself").run()
+    app.number_input(key="AR p").set_value(3).run()
     click(app, "Compare on validation data")
     for number in (1, 2, 3, 4):
         stage(app, number)
         assert not app.exception and not app.error
-    assert app.multiselect(key="methods").value == ["Mean", "AR"]
-    assert next(n for n in app.number_input if n.label == "Past values (p)").value == 3
+    assert [name for name in MODELS if app.checkbox(key=f"use {name}").value] == ["Mean", "AR"]
+    assert app.number_input(key="AR p").value == 3
     assert list(app.session_state["runs"]) == ["Mean", "AR"]
     # A new series starts again from the first stage.
     stage(app, 1).radio(key="source").set_value("Airline passengers").run()
@@ -115,8 +124,8 @@ def test_arimax_app():
     app = start()
     for label in CONTINUE:
         click(app, label)
-    assert set(HIDDEN_MODELS).isdisjoint(app.multiselect(key="methods").options)
-    app.multiselect(key="methods").set_value(["SARIMAX"]).run()
+    assert set(HIDDEN_MODELS).isdisjoint(c.label.strip("*") for c in app.checkbox)
+    choose(app, ["SARIMAX"])
     for label in ["Compare on validation data", "Continue to the final test", "Reveal final test",
                   "Continue to the forecast", "Forecast future periods"]:
         click(app, label)
@@ -152,7 +161,7 @@ def test_airline_app_with_every_method_and_rolling_windows():
     app = click(start("Airline passengers"), CONTINUE[0])
     app.slider(key="folds").set_value(2).run()
     click(click(app, CONTINUE[1]), CONTINUE[2])
-    app.multiselect(key="methods").set_value([name for name in MODELS if name != "SARIMAX"]).run()
+    choose(app, [name for name in MODELS if name != "SARIMAX"])
     next(b for b in app.button if b.label == "Compare on validation data").click().run()
     assert not app.exception and not app.error
     assert len(app.session_state["runs"]) == len(MODELS) - 1
@@ -202,7 +211,7 @@ def test_simulated_app_with_differencing():
     click(click(app, CONTINUE[0]), CONTINUE[1])
     next(r for r in app.radio if r.label == "Differences (d)").set_value(2).run()
     click(app, CONTINUE[2])
-    app.multiselect(key="methods").set_value(["AR", "MA", "ARMA", "ARIMA"]).run()
+    choose(app, ["AR", "MA", "ARMA", "ARIMA"])
     next(b for b in app.button if b.label == "Compare on validation data").click().run()
     assert not app.exception and not app.error
     assert list(app.session_state["arima"]) == ["AR", "MA", "ARMA", "ARIMA"]
@@ -246,8 +255,8 @@ def test_filter_app(monkeypatch):
     assert any("40 rows with sku = 3" in c.value for c in app.caption)
     for label in CONTINUE:
         click(app, label)
-    app.multiselect(key="methods").set_value(["Mean", "SARIMAX"]).run()
-    features = next(m for m in app.multiselect if m.label == "SARIMAX features")
+    choose(app, ["Mean", "SARIMAX"])
+    features = next(m for m in app.multiselect if m.label == "Features")
     assert features.options == ["price", "featured"]
     features.set_value(["featured"]).run()
     next(b for b in app.button if b.label == "Compare on validation data").click().run()
@@ -374,14 +383,14 @@ def test_automatic_settings_app():
     app = start("Airline passengers")
     for label in CONTINUE:
         click(app, label)
-    app.multiselect(key="methods").set_value(["Naive", "ARIMA", "SARIMA", "Prophet"]).run()
-    assert app.radio(key="arima_choice").value == app.radio(key="prophet_choice").value == "Automatic"
+    choose(app, ["Naive", "ARIMA", "SARIMA", "Prophet"])
+    assert all(app.radio(key=f"{name} choice").value == "Automatic" for name in ("ARIMA", "SARIMA", "Prophet"))
     click(app, "Compare on validation data")
     state = app.session_state
     y, horizon = state["series"].y, state["split"].horizon
     training = y.iloc[:-2 * horizon]
     # Only the training data matters: the search repeated on it gives the same settings.
-    assert state["tuned"]["SARIMA"][0] == tune_arima(training, "SARIMA", state["setup"].cfg)[0]
+    assert state["tuned"]["SARIMA"][0] == tune_arima(training, "SARIMA", state["setup"].settings["SARIMA"])[0]
     assert state["arima"]["SARIMA"]["Model"] == state["tuned"]["SARIMA"][1].Model[0]
     chosen = state["tuned"]["SARIMA"][0]
     click(app, "Continue to the final test")
@@ -390,9 +399,9 @@ def test_automatic_settings_app():
     np.testing.assert_allclose(app.session_state["final"], forecast(y.iloc[:-horizon], horizon, "SARIMA", chosen))
     click(click(app, "Continue to the forecast"), "Forecast future periods")
     # Setting the values by hand again clears the automatic ones.
-    stage(app, 4).radio(key="arima_choice").set_value("Set them myself").run()
+    stage(app, 4).radio(key="SARIMA choice").set_value("Set them myself").run()
     assert not app.session_state["tuned"] and not app.session_state["runs"]
-    assert any(n.label == "Past values (p)" for n in app.number_input)
+    assert app.number_input(key="SARIMA P").value == 1
 
 
 @pytest.mark.parametrize("freq, text", [
@@ -414,7 +423,47 @@ def test_automatic_settings_fall_back_on_short_data(monkeypatch):
     app = start()
     for label in CONTINUE:
         click(app, label)
-    app.multiselect(key="methods").set_value(["Prophet"]).run()
+    choose(app, ["Prophet"])
     click(app, "Compare on validation data")
     assert "Prophet" in app.session_state["runs"] and not app.session_state["tuned"]
     assert any("used the default ones" in w.value for w in app.warning)
+
+
+def test_each_method_has_its_own_settings():
+    app = start()
+    for label in CONTINUE:
+        click(app, label)
+    choose(app, ["AR", "MA", "ARIMA", "Holt"])
+    for name, manual in [("AR", "Set it myself"), ("ARIMA", "Set them myself"), ("Holt", "Set them myself")]:
+        app.radio(key=f"{name} choice").set_value(manual).run()
+    # Only the orders that a method uses, and none for the automatic MA.
+    assert {n.key for n in app.number_input} == {"AR p", "ARIMA p", "ARIMA d", "ARIMA q"}
+    app.number_input(key="AR p").set_value(3).run()
+    app.slider(key="Holt β (trend)").set_value(0.6).run()
+    click(app, "Compare on validation data")
+    state = app.session_state
+    assert state["arima"]["AR"]["Model"] == "AR(3)" and state["arima"]["ARIMA"]["Model"] == "ARIMA(1,1,1)"
+    assert list(state["tuned"]) == ["MA"]
+    assert state["parameters"]["Holt"]["β (trend)"] == 0.6
+    # A method keeps its settings while it is not selected.
+    choose(app, ["MA"])
+    choose(app, ["AR", "MA"])
+    assert app.radio(key="AR choice").value == "Set it myself" and app.number_input(key="AR p").value == 3
+
+
+def test_smoothing_parameters_set_by_hand(series):
+    for name, values in [("Holt", (0.3, 0.6)), ("Holt with damped trend", (0.3, 0.6, 0.9)), ("Holt-Winters", (0.6, 0.0, 0.8))]:
+        cfg = Settings(smoothing=values)
+        np.testing.assert_allclose(list(smoothing_parameters(series, name, cfg).values()), values)
+        assert np.isfinite(forecast(series, 7, name, cfg)).all()
+
+
+def test_code_links_point_to_each_method():
+    app = start()
+    for label in CONTINUE:
+        click(app, label)
+    source = (ROOT / "forecasting.py").read_text().splitlines()
+    linked = [source[int(c.value.split("forecasting.py#L")[1].split(")")[0]) - 1] for c in app.caption
+              if "forecasting.py#L" in c.value]
+    names = [*FAMILIES["Simple methods"], "Simple exponential smoothing"]
+    assert [line.split('"')[1] for line in linked] == names
