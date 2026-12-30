@@ -13,9 +13,10 @@ from statsmodels.tsa.seasonal import seasonal_decompose
 from statsmodels.tsa.stattools import acf
 
 from branding import BANNER, STYLES, NAVY, BLUE
-from forecasting import (ALPHAS, ARIMA_MODELS, FAMILIES, FORMULAS, MODELS, NOTES, SIMULATED, Settings, backtest,
+from forecasting import (ALPHAS, ARIMA_MODELS, FAMILIES, FLEXIBILITIES, FORMULAS, MODELS, NOTES, SIMULATED, Settings, backtest,
                          best_alpha, binary_columns, combine, default_target, difference, fill_zeros, forecast,
-                         future_dates, missing_dates, prepare, scores, ses, simulate, smoothing_parameters)
+                         future_dates, missing_dates, prepare, scores, ses, simulate, smoothing_parameters,
+                         tune_arima, tune_prophet)
 
 ROOT = Path(__file__).parent
 st.set_page_config(page_title="TimeSeriesPractice", page_icon="📈", layout="wide")
@@ -88,10 +89,75 @@ Example: actual sales are 100, 110 and 120, and the forecast is 105 each time. T
 - **Bias** = (5 − 5 − 15) / 3 = −5. Negative means that we forecast too low on average.
 
 With several validation windows, the errors of all periods are pooled, and each score is computed once.""",
+    "models": """- **AR**: autoregressive, uses past values
+- **MA**: moving average, uses past errors
+- **ARMA**: AR and MA together
+- **ARIMA**: ARMA after taking differences. The I stands for integrated: the differences are added back up
+- **SARIMA**: ARIMA with a season (S)
+- **SARIMAX**: SARIMA with features (X, for exogenous variables)
+
+The number in parentheses is how many terms the model uses. AR(1) uses one past value, and MA(2) uses two past errors. \
+φ (phi) is the weight of a past value, and θ (theta) is the weight of a past error. c is a constant.""",
+    "criteria": """They compare models fitted to the same data. **Lower is better**, and the value itself has no meaning.
+
+- **AIC**: Akaike information criterion. It rewards a good fit and penalizes every extra term.
+- **AICc**: AIC with a correction for short series, where the penalty is higher.
+- **BIC**: Bayesian information criterion. Its penalty is usually higher than that of AIC, so it prefers simpler models.
+
+Use them only between models with the same d and D.""",
+    "estimates": """- **c**: the constant
+- **φ** (phi): weights of past values. φ1 is for one period ago
+- **θ** (theta): weights of past errors
+- **Φ** and **Θ** (capital phi and theta): the same, for past seasons
+- **β** (beta): effect of a feature, in SARIMAX
+
+In SARIMA(1,1,1)(1,0,0), the first numbers are p, d, q and the next ones are P, D, Q. m is the number of periods in a season.""",
+    "alpha": """**α** (alpha) is between 0 and 1. It is the weight of the most recent observation.
+
+A high α reacts quickly to changes. A low α averages over more of the past.""",
+    "MAE": "Mean absolute error: the average size of an error, in the units of the series.",
+    "RMSE": "Root mean squared error: like MAE, but large errors count more. It is in the units of the series.",
+    "Bias": "The average of forecast minus actual. Positive means that the forecasts are too high on average.",
+    "auto_arima": """The app looks for the orders, using **only the training data**:
+
+1. **D** (SARIMA, SARIMAX): one seasonal difference if the season is strong.
+2. **d**: differences until a test (KPSS) no longer finds a changing average.
+3. **p, q, P and Q**: fit several models and keep the one with the lowest **AICc**. \
+Like AIC, it rewards a good fit and penalizes extra terms, with a higher penalty in short series.
+
+AR, MA and ARMA use d = 0. The search follows the ideas of auto.arima, a well-known function in R: \
+[Hyndman and Athanasopoulos, Section 9.7](https://otexts.com/fpp3/arima-r.html).""",
+    "auto_prophet": """**Trend flexibility** sets how much the trend can change its slope. Too low, and it misses real changes. \
+Too high, and it follows the noise.
+
+The app hides up to three blocks of h periods at the end of the **training data**, forecasts each from the periods before it, \
+and keeps the value with the lowest MAE. This is temporal cross-validation inside the training set. \
+[Prophet documentation](https://meta.github.io/prophet/docs/diagnostics.html)""",
     "final": """The last h periods stay hidden while you compare methods.
 
 The method that you choose is refitted on everything before the test, including the validation data. \
 It then forecasts the last h periods, and the scores are computed in the same way as for validation.""",
+}
+ORDERS = {  # Label, largest value, and the text behind the question mark.
+    "Past values (p)": (4, "How many past values the model uses. With p = 2, it uses the last two values."),
+    "Differences (d)": (2, "How many times to replace the series by its changes from period to period. "
+                           "d = 1 removes a trend. d = 0 keeps the series as it is."),
+    "Past errors (q)": (4, "How many past errors the model uses. With q = 1, it uses the error of the last forecast."),
+    "Seasonal past values (P)": (4, "Like p, but in steps of a season. With P = 1 and m = 7, it uses the value of 7 periods ago."),
+    "Seasonal differences (D)": (2, "Like d, but against the same period in the last season. With D = 1 and m = 12, "
+                                    "each value is replaced by its change from 12 periods ago."),
+    "Seasonal past errors (Q)": (4, "Like q, but in steps of a season. With Q = 1 and m = 7, it uses the error of 7 periods ago."),
+}
+# What the frequency codes of pandas mean: how often, the unit for longer steps, and the date of each period.
+FREQUENCIES = {
+    "min": ("every minute", "minutes", ""), "h": ("hourly", "hours", ""), "D": ("daily", "days", ""),
+    "B": ("weekdays only, Monday to Friday", "weekdays", ""), "W": ("weekly", "weeks", ""),
+    "MS": ("monthly", "months", "dated on the first day of the month"),
+    "ME": ("monthly", "months", "dated on the last day of the month"),
+    "QS": ("quarterly", "quarters", "dated on the first day of the quarter"),
+    "QE": ("quarterly", "quarters", "dated on the last day of the quarter"),
+    "YS": ("yearly", "years", "dated on the first day of the year"),
+    "YE": ("yearly", "years", "dated on the last day of the year"),
 }
 UPLOAD_EXAMPLE = """date,product,sales,promo
 2027-01-04,A,120,0
@@ -122,6 +188,39 @@ class Setup(NamedTuple):
     signature: tuple
     x: pd.DataFrame | None
     cfg: Settings
+
+
+def frequency_help(code):
+    """What a frequency code such as W-MON means, followed by the other common codes."""
+    base, _, anchor = code.partition("-")
+    unit = base.lstrip("0123456789")
+    steps = base.removesuffix(unit)
+    if unit in FREQUENCIES:
+        often, plural, dated = FREQUENCIES[unit]
+        meaning = f"every {steps} {plural}" if steps else often
+        if unit == "W":
+            days = {"MON": "Mondays", "TUE": "Tuesdays", "WED": "Wednesdays", "THU": "Thursdays", "FRI": "Fridays",
+                    "SAT": "Saturdays", "SUN": "Sundays"}
+            dated = f"dated on {days[anchor]}" if anchor in days else ""
+        elif anchor:  # The month that the quarters or years are counted from.
+            month = pd.Timestamp(f"2000-{anchor.title()}-01").month_name()
+            dated += f", with years that {'start' if unit.endswith('S') else 'end'} in {month}"
+        meaning += f", {dated}" if dated else ""
+    else:
+        meaning = "the spacing that the app found between your dates"
+    return f"""How often the series has a value. The app finds it from the dates.
+
+**{code}**: {meaning}.
+
+Common codes:
+
+- **D**: daily. **B**: weekdays only (business days). **h**: hourly
+- **W-MON**: weekly, dated on Mondays. W-SUN is dated on Sundays, and so on
+- **MS** and **ME**: monthly, dated on the first (start) or last (end) day
+- **QS** and **QE**: quarterly. **YS** and **YE**: yearly
+- A number in front means a longer step: 2W-MON is every two weeks
+
+These are the codes of [pandas](https://pandas.pydata.org/docs/user_guide/timeseries.html#offset-aliases), a Python package."""
 
 
 def training_data():
@@ -207,12 +306,12 @@ def score_example(y, prediction, horizon):
     st.dataframe(rows.style.format("{:.2f}", subset=rows.columns.drop("Window", errors="ignore")), width="stretch", height=250)
     total = {"abs": errors.abs().sum(), "square": (errors ** 2).sum(), "sum": errors.sum()}
     result = scores(y, prediction)
-    for column, formula in zip(st.columns(3), [
+    for column, formula in zip(st.columns([5, 6, 5]), [
         rf"\text{{MAE}} = \frac{{\sum |e|}}{{n}} = \frac{{{total['abs']:.2f}}}{{{n}}} = {result['MAE']:.2f}",
         rf"\text{{RMSE}} = \sqrt{{\frac{{\sum e^2}}{{n}}}} = \sqrt{{\frac{{{total['square']:.2f}}}{{{n}}}}} = {result['RMSE']:.2f}",
         rf"\text{{Bias}} = \frac{{\sum e}}{{n}} = \frac{{{total['sum']:.2f}}}{{{n}}} = {result['Bias']:.2f}",
     ]):
-        column.latex(formula)
+        column.latex(r"\footnotesize " + formula)  # Small, so that large numbers fit too.
 
 
 def seasonal_chart(training, season, freq):
@@ -265,6 +364,18 @@ def decomposition_chart(training, season):
     show(fig, height=560, showlegend=False)
 
 
+# The same search on the same data gives the same answer, so keep the latest ones.
+@st.cache_data(max_entries=100, show_spinner=False)
+def tune(y, name, cfg, horizon, x=None):
+    """Settings chosen on the training data, and the table of alternatives."""
+    return tune_prophet(y, horizon, cfg) if name == "Prophet" else tune_arima(y, name, cfg, x)
+
+
+def settings_for(name):
+    """The settings of a method: the ones that the app found, or the student's own."""
+    return state.tuned[name][0] if name in state.tuned else state.setup.cfg
+
+
 def download(label, frame, filename):
     st.download_button(label, frame.to_csv(), filename, "text/csv", on_click="ignore")
 
@@ -289,7 +400,7 @@ def open_stage(i):
 
 
 def clear_results():
-    state.runs, state.issues, state.parameters, state.arima = {}, [], {}, {}
+    state.runs, state.issues, state.parameters, state.arima, state.tuned = {}, [], {}, {}, {}
     state.final = state.future = state.plan = None
     state.reached = min(state.reached, STAGES.index(COMPARE))
 
@@ -314,7 +425,7 @@ def read_series():
     elif source == SIMULATION:
         left, right = st.columns(2)
         with left:
-            kind = keep(st.selectbox, "Model", list(SIMULATED), key="simulated_model", default="AR(1)",
+            kind = keep(st.selectbox, "Model", list(SIMULATED), key="simulated_model", default="AR(1)", help=HELP["models"],
                         format_func=lambda k: f"{k}: {SIMULATED[k]}")
         with right:
             seed = keep(st.number_input, "Series number", 1, 1000, key="simulated_number", default=93,
@@ -424,7 +535,8 @@ def series_page():
     if not result:
         return
     y = state.series.y
-    st.markdown(f"**{len(y):,} periods**, from {' to '.join(date_labels(y.index[[0, -1]]))} (frequency {y.index.freqstr})")
+    st.markdown(f"**{len(y):,} periods**, from {' to '.join(date_labels(y.index[[0, -1]]))} (frequency {y.index.freqstr})",
+                help=frequency_help(y.index.freqstr))
     st.markdown("**First rows of the series**")
     first_rows = state.series.data.head()
     st.dataframe(first_rows.assign(**{str(state.series.date): date_labels(pd.DatetimeIndex(first_rows[state.series.date]))}), hide_index=True, width="stretch")
@@ -467,7 +579,7 @@ def split_page():
     a.metric("Training", f"{len(training):,}")
     b.metric("Validation", f"{folds} × {horizon}" if folds > 1 else horizon)
     c.metric("Final test", horizon)
-    d.metric("Frequency", freq)
+    d.metric("Frequency", freq, help=frequency_help(freq))
     split_chart(training, y, horizon, folds)
     st.caption("The split follows time: train on the past, validate and test on later periods."
                + (" After each validation window, its data joins the training set." if folds > 1 else "")
@@ -508,9 +620,9 @@ def analysis_page():
     | A high first bar, and then the bars shrink gradually | ARMA. It is hard to tell from AR by eye |
     | All the bars are high and shrink very slowly: a sign of a trend | ARIMA: take a difference first |
     | The bars rise again around lags m, 2m, … | SARIMA |
-
-    These are hints. Compare candidates by AIC and BIC, and by their errors on new data.
-    """)
+    """, help=HELP["models"])
+            st.markdown("These are hints. Compare candidates by AIC and BIC, and by their errors on new data.",
+                        help=HELP["criteria"])
     with parts_tab:
         if len(training) < 2 * season:
             st.info("The decomposition needs at least two full seasons of training data.")
@@ -528,7 +640,8 @@ def analysis_page():
                         "statsmodels.tsa.seasonal.seasonal_decompose.html) in the Python package statsmodels.")
 
     with difference_tab:
-        d_shown = keep(st.radio, "Differences (d)", [1, 2], key="differences", default=1, horizontal=True)
+        d_shown = keep(st.radio, "Differences (d)", [1, 2], key="differences", default=1, horizontal=True,
+                       help=ORDERS["Differences (d)"][1])
         changes = difference(training, d_shown)
         for column, title, series in zip(st.columns(2), ["Original series, y(t)", f"After {d_shown} difference{'s' * (d_shown > 1)}, y′(t)"],
                                          [training, changes]):
@@ -550,7 +663,7 @@ def compare_page():
     training = training_data()
     selected = keep(st.multiselect, "Methods", list(MODELS), key="methods",
                     default=[*FAMILIES["Simple methods"], SES, "Holt-Winters", "ARIMA"],
-                    help="In the order of the lecture. The simple methods are also good benchmarks.")
+                    help="In the order of the lecture. The simple methods are also good benchmarks.\n\n" + HELP["models"])
     x = None
     if "SARIMAX" in selected:
         available = [c for c in data.select_dtypes(include="number")
@@ -586,12 +699,12 @@ def compare_page():
             automatic = best_alpha(training)
             if keep(st.radio, "Choose α", ["Smallest squared errors on the training data", "Set it myself"],
                         key="alpha_choice", default="Smallest squared errors on the training data",
-                        horizontal=True) == "Set it myself":
+                        horizontal=True, help=HELP["alpha"]) == "Set it myself":
                 alpha = keep(st.slider, "α", 0.05, 1.0, step=0.05, key="alpha", default=0.4)
             shown = automatic if alpha is None else alpha
             left, right = st.columns(2)
             with left:
-                st.markdown("**Error for each α** (RMSE, one period ahead, training data)")
+                st.markdown("**Error for each α** (RMSE, one period ahead, training data)", help=HELP["RMSE"])
                 errors = ses(training, ALPHAS)[1]
                 fig = go.Figure(go.Scatter(x=ALPHAS, y=errors, line=dict(color=BLUE), name="RMSE"))
                 fig.add_scatter(x=[shown], y=ses(training, [shown])[1], mode="markers",
@@ -608,22 +721,36 @@ def compare_page():
             st.caption("Choosing α is like hyperparameter tuning, for example of the tree depth. Each prediction uses only past "
                        "data, so this is close to temporal cross-validation, one step ahead. The first prediction is the first observation.")
 
-    with st.expander("Settings for ARIMA and Prophet"):
+    with st.expander("Settings for ARIMA and Prophet: by hand or automatic"):
         def order(labels, defaults):
-            return tuple(keep(col.number_input, label, 0, maximum, key=label, default=value)
-                         for col, label, value, maximum in zip(st.columns(3), labels, defaults, (4, 2, 4)))
+            return tuple(keep(col.number_input, label, 0, ORDERS[label][0], key=label, default=value, help=ORDERS[label][1])
+                         for col, label, value in zip(st.columns(3), labels, defaults))
 
+        manual, automatic = "Set them myself", "Automatic"
         st.markdown("**The ARIMA family and SARIMAX**")
-        regular = order(["Past values (p)", "Differences (d)", "Past errors (q)"], (1, 1, 1))
-        seasonal = order(["Seasonal past values (P)", "Seasonal differences (D)", "Seasonal past errors (Q)"], (1, 0, 0))
+        auto_arima = keep(st.radio, "Choose p, d, q and P, D, Q", [manual, automatic], key="arima_choice", default=manual,
+                          horizontal=True, help=HELP["auto_arima"]) == automatic
+        regular, seasonal = (1, 1, 1), (1, 0, 0)
+        if auto_arima:
+            st.caption("The app chooses the orders of each method on the training data, by AICc. It shows them with the results.")
+        else:
+            regular = order(list(ORDERS)[:3], regular)
+            seasonal = order(list(ORDERS)[3:], seasonal)
         constant = keep(st.checkbox, "Include the constant c", key="constant", default=True,
                                help="After one difference, c is the average change per period, so the forecast can follow a trend. "
                                     "With two or more differences in total, the app leaves c out.")
         st.caption("AR uses only p, MA only q, and ARMA uses p and q. ARIMA adds d. P, D and Q apply to SARIMA and SARIMAX.")
-        flexibility = keep(st.select_slider, "Prophet trend flexibility", [0.001, 0.01, 0.05, 0.1, 0.5],
-                           key="flexibility", default=0.05)
+        st.markdown("**Prophet**")
+        auto_prophet = keep(st.radio, "Choose the trend flexibility", ["Set it myself", automatic], key="prophet_choice",
+                            default="Set it myself", horizontal=True, help=HELP["auto_prophet"]) == automatic
+        flexibility = 0.05
+        if auto_prophet:
+            st.caption("The app chooses it by forecasting later parts of the training data. It shows the value with the results.")
+        else:
+            flexibility = keep(st.select_slider, "Prophet trend flexibility", FLEXIBILITIES, key="flexibility",
+                               default=flexibility)
     cfg = Settings(season=season, order=regular, seasonal=seasonal, constant=constant, flexibility=flexibility, alpha=alpha)
-    signature = (tuple(selected), None if x is None else x.to_csv(), cfg)
+    signature = (tuple(selected), None if x is None else x.to_csv(), cfg, auto_arima, auto_prophet)
     if state.setup is None or state.setup.signature != signature:
         changed = state.setup is not None
         state.setup = Setup(signature, x, cfg)
@@ -639,7 +766,9 @@ def compare_page():
                 # Routine: statsmodels only reports which values its search started from.
                 warnings.filterwarnings("ignore", message=".*starting.*parameters|.*starting seasonal")
                 try:
-                    state.runs[name] = backtest(y, horizon, folds, name, cfg, x)
+                    if auto_arima and name in ARIMA_MODELS or auto_prophet and name == "Prophet":
+                        state.tuned[name] = tune(training, name, cfg, horizon, x if name == "SARIMAX" else None)
+                    state.runs[name] = backtest(y, horizon, folds, name, settings_for(name), x)
                     if name in FAMILIES["Exponential smoothing"]:
                         state.parameters[name] = smoothing_parameters(training, name, cfg)
                     if name in ARIMA_MODELS:
@@ -663,6 +792,28 @@ def compare_page():
     if simple and others:
         st.markdown(f"**Benchmark:** the best simple method is {simple[0]}, with MAE {table.MAE[simple[0]]:.2f}. "
                     f"The best other method is {others[0]}, with MAE {table.MAE[others[0]]:.2f}.")
+    if tuned := {name: state.tuned[name] for name in state.runs if name in state.tuned}:
+        with st.expander("Automatic settings: what did the app choose?", expanded=True):
+            st.markdown("  \n".join(
+                f"**{name}:** trend flexibility {found.flexibility:g}" if name == "Prophet" else
+                f"**{options.Model[0]}**" for name, (found, options) in tuned.items()))
+            st.caption("Chosen on the training data only"
+                       + (", before the first validation window. The same settings are used for every window" if folds > 1 else "")
+                       + ". The final test and the forecast keep these settings and estimate the parameters again. "
+                       "The best settings on the training data are not always the best on the validation data.")
+            detail = keep(st.selectbox, "Show the alternatives for", list(tuned), key="tuned " + " ".join(tuned),
+                          default=next(iter(tuned)), help=HELP["criteria"] + "\n\nProphet is compared by MAE instead.")
+            options = tuned[detail][1]
+            if detail == "Prophet":
+                st.dataframe(options.style.format({"Trend flexibility": "{:g}", "MAE": "{:.2f}"}), hide_index=True)
+                windows = options.attrs["windows"]
+                st.caption(f"MAE when forecasting {windows} block{'s' * (windows > 1)} of {horizon} periods inside the training data.")
+            else:
+                st.dataframe(options.head(5).style.format({"AICc": "{:.1f}"}), hide_index=True)
+                st.caption(f"The {min(5, len(options))} models with the lowest AICc, of the {len(options)} that the search kept. "
+                           "It skips models that are close to being unstable. "
+                           "All have the same d and D, so AICc can compare them. "
+                           "A difference of less than about 2 is small, so the simpler model is also reasonable.")
     with st.expander("How are the scores computed?", expanded=True):
         score_diagram(y, horizon, folds)
         pooled = f"all {folds} × {horizon} = {folds * horizon}" if folds > 1 else f"the {horizon}"
@@ -691,6 +842,9 @@ def compare_page():
                        "unless you set α yourself.")
     if state.arima:
         with st.expander("ARIMA models: AIC, BIC and estimates"):
+            left, right = st.columns(2)
+            left.markdown("**What are AIC and BIC?**", help=HELP["criteria"])
+            right.markdown("**What do the symbols mean?**", help=HELP["estimates"])
             st.dataframe(pd.DataFrame(state.arima.values()).set_index("Model").sort_values("AIC").style.format(
                 {"AIC": "{:.1f}", "BIC": "{:.1f}"}), width="stretch",
                 column_config={"_index": st.column_config.Column("Model", width=240),
@@ -711,7 +865,7 @@ def test_page():
         st.caption("Choose one method using the validation errors. It is refitted on the training and validation data, then tested once.")
         if st.button("Reveal final test", type="primary"):
             try:
-                state.final = forecast(y.iloc[:-horizon], horizon, chosen, state.setup.cfg, state.setup.x)
+                state.final = forecast(y.iloc[:-horizon], horizon, chosen, settings_for(chosen), state.setup.x)
             except Exception as exc:
                 st.error(f"Final fit failed. {exc}")
                 return
@@ -720,7 +874,7 @@ def test_page():
     test = state.final
     metrics = scores(y, test)
     for col, (label, value) in zip(st.columns(3), metrics.items()):
-        col.metric("Test " + label, f"{value:.2f}")
+        col.metric("Test " + label, f"{value:.2f}", help=HELP[label])
     st.caption(f"Validation MAE was {table.MAE[test.name]:.2f}. Is the test error similar? If not, examine the data: did something change?")
     chart(y.iloc[-horizon:], {test.name: test})
     with st.expander("How are the test scores computed?"):
@@ -735,7 +889,8 @@ def test_page():
 
 def future_page():
     y, season, horizon = state.series.y, state.split.season, state.split.horizon
-    x, cfg, method = state.setup.x, state.setup.cfg, state.final.name
+    x, method = state.setup.x, state.final.name
+    cfg = settings_for(method)
     steps = keep(st.number_input, "Future periods", 1, 365, key=f"steps {state.series_id} {horizon}", default=horizon)
     st.caption(f"{method} will refit on all {len(y)} observations, including the final test.")
     scenario = None
@@ -804,7 +959,7 @@ if state.series:
         folds, horizon, season = state.split
         text += (f"  \n**Split:** {len(training_data())} training, {f'{folds} × ' if folds > 1 else ''}{horizon} validation, "
                  f"{horizon} test  \n**Season:** m = {season}")
-    summary.caption(text)
+    summary.caption(text, help=HELP["season"] if state.split else None)
 if entered:
     # Streamlit keeps the scroll position, so a new stage could open in the middle.
     st.html(f"""<script>/* {stage} */ document.querySelector('[data-testid="stMain"]')?.scrollTo(0, 0)</script>""",

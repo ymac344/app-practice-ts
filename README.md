@@ -13,9 +13,11 @@ As in ModelPractice, the sidebar lists the stages and the main screen shows one 
 1. **Choose a series.** Start with **Daily demand**, a [synthetic year of sales](data/daily_demand.csv), or **Airline passengers**, the [monthly series](data/airline_passengers.csv) shown in the lecture. **Simulated ARIMA series** draws series from the models on the ARIMA family slides.
 2. **Split the data.** Keep one validation window and the suggested season (m = 7 for daily data, 12 for monthly data).
 3. **Analyze the series.** Look at the time plot, the seasonal plot, the autocorrelation and the decomposition. Is there a trend? Is there a season? **Differencing** shows the series and its autocorrelation before and after taking differences.
-4. **Compare methods.** Start with the four simple methods, exponential smoothing, Holt-Winters and ARIMA. Open **Exponential smoothing: which α?** to see how α changes the errors and the weights. Choose **Compare on validation data**. Does any method beat the best simple one? For ARIMA models, compare candidates by AIC and BIC too.
+4. **Compare methods.** Start with the four simple methods, exponential smoothing, Holt-Winters and ARIMA. Open **Exponential smoothing: which α?** to see how α changes the errors and the weights. Choose **Compare on validation data**. Does any method beat the best simple one? For ARIMA models, compare candidates by AIC and BIC too. Then choose **Automatic** under **Settings for ARIMA and Prophet: by hand or automatic** and see which orders the app picks.
 5. **Final test.** Pick one method and **Reveal final test**. Is the error similar to the validation error? After seeing this window, treat further experiments on the same data as exploratory.
 6. **Forecast the future.** The method is refitted on all observed data. Download the forecasts before refreshing. Results live in the Streamlit session.
+
+Question marks explain the abbreviations on each screen, such as W-MON, MAE, AIC and p, d, q.
 
 ## Data and evaluation
 
@@ -42,6 +44,14 @@ Each validation forecast covers H periods from one origin, so methods such as th
 - **AIC, BIC and the estimates** come from the first training window. Compare AIC and BIC only between models with the same d and D.
 - **SARIMAX** adds features to SARIMA, using the same controls. Set P, D and Q to 0 for a model without seasonal terms. Select numeric features whose future values are known at every forecast origin. Try comparing SARIMA with SARIMAX using the example promotion schedule. Validation uses the recorded feature values for each forecast date, so selecting information unavailable at the time leaks future information. For future forecasts, enter or paste planned values into the dated grid. The example starts with no promotions. Change a few entries to 1 and rerun to explore a different scenario.
 - **Prophet** fits a piecewise linear trend with adjustable changepoint prior scale. Fourier regressors encode the chosen cycle in observation steps, including monthly or business-day data. Automatic calendar seasonalities and holidays are disabled.
+
+### Automatic settings
+
+Exponential smoothing always estimates its parameters from the training data. For the ARIMA family, SARIMAX and Prophet, the student can set the values or choose **Automatic**. The search uses only the training data before the first validation window. Its result is kept for all validation windows, the final test and the future forecast, and only the parameters are estimated again.
+
+- **ARIMA orders** follow the ideas of `auto.arima` in R ([Hyndman and Athanasopoulos, Section 9.7](https://otexts.com/fpp3/arima-r.html)). D is 1 if the strength of the season is at least 0.64. Then d comes from repeated KPSS tests at the 5% level, with at most two differences in total. AR, MA and ARMA use d = 0. The app then compares models by AICc: p and q up to 3 (up to 4 for AR and MA) and P and Q up to 1. It compares up to 16 models one by one, and otherwise moves step by step to better neighbors. Seasons longer than 24 periods use fewer seasonal terms. Models close to being unstable are skipped unless nothing else is left. The choice about the constant c stays with the student.
+- **SARIMA** always has at least one seasonal term, because otherwise it is ARIMA.
+- **Prophet** compares trend flexibility values of 0.001, 0.01, 0.05, 0.1 and 0.5 ([Prophet documentation](https://meta.github.io/prophet/docs/diagnostics.html)). It forecasts up to three blocks of h periods inside the training data and keeps the lowest MAE.
 
 ### Simulated ARIMA series
 

@@ -1,10 +1,14 @@
 """Single-series forecasts. Each origin receives only its training prefix."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from itertools import product
+import warnings
 
 import numpy as np
 import pandas as pd
 from statsmodels.tsa.arima.model import ARIMA
 from statsmodels.tsa.holtwinters import ExponentialSmoothing
+from statsmodels.tsa.seasonal import STL
+from statsmodels.tsa.stattools import kpss
 
 # Lecture 3 order.
 FAMILIES = {
@@ -73,6 +77,9 @@ HIDDEN_MODELS = {
 }
 
 ALPHAS = np.arange(1, 101) / 100
+FLEXIBILITIES = (0.001, 0.01, 0.05, 0.1, 0.5)
+LONG_SEASON = 24  # Longer seasons, such as 52 weeks, make SARIMA slow, so the search tries fewer seasonal terms.
+MAX_LAGS = 120  # The longest seasonal memory that SARIMA can fit in reasonable time.
 
 
 @dataclass(frozen=True)
@@ -299,7 +306,7 @@ def arima_fit(y, name, cfg, train_x=None):
         ar, diff, ma = seasonal
         if len(y) < 2 * s:
             raise ValueError("Use at least two full seasons in the first training window.")
-        if (max(ar, ma) + diff) * s > 120:
+        if (max(ar, ma) + diff) * s > MAX_LAGS:
             raise ValueError("Reduce the seasonal order or use Prophet for long cycles.")
     # After one difference, a constant is a linear trend in the original series.
     # With two or more, a constant would give a quadratic trend, so leave it out.
@@ -307,6 +314,149 @@ def arima_fit(y, name, cfg, train_x=None):
     trend = {0: "c", 1: "t"}.get(differences, "n") if cfg.constant else "n"
     return ARIMA(y, exog=train_x, order=order, seasonal_order=(*seasonal, s) if any(seasonal) else (0, 0, 0, 0),
                  trend=trend).fit(low_memory=True, method_kwargs={"maxiter": 200})
+
+
+def seasonal_strength(y, season):
+    """Between 0 (no season) and 1: how much of the variation left after removing the trend is seasonal."""
+    parts = STL(y.values, period=season, robust=False).fit()
+    total = np.var(parts.seasonal + parts.resid)
+    return max(0.0, 1 - np.var(parts.resid) / total) if total > 1e-12 else 0.0
+
+
+def has_changing_level(y):
+    """KPSS test at the 5% level, with the same number of lags as auto.arima in R."""
+    if np.ptp(y) < 1e-12:
+        return False
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # The p-value table ends at 1% and 10%.
+        return kpss(y, regression="c", nlags=int(3 * np.sqrt(len(y)) / 13))[1] < 0.05
+
+
+def choose_differences(y, name, season):
+    """D from the strength of the season, then d from repeated KPSS tests. AR, MA and ARMA take no differences."""
+    if name in ("AR", "MA", "ARMA"):
+        return 0, 0
+    D = 0
+    if name in ("SARIMA", "SARIMAX"):
+        D = int(seasonal_strength(y, season) >= 0.64)
+    values = y.values[season:] - y.values[:-season] if D else y.values
+    d = 0
+    while d < 2 - D and has_changing_level(values):
+        values, d = np.diff(values), d + 1
+    return d, D
+
+
+def tune_arima(y, name, cfg, x=None):
+    """Orders with the lowest AICc on the training data, in the spirit of auto.arima.
+
+    Returns the settings and a table of the models tried. All of them share d and D, so their AICc values are comparable.
+    """
+    m = cfg.season
+    seasonal_model = name in ("SARIMA", "SARIMAX")
+    if seasonal_model and len(y) < 2 * m:
+        raise ValueError("Use at least two full seasons in the first training window.")
+    base = y
+    if name == "SARIMAX":
+        x, _ = arimax_inputs(x, y.index, y.index[:0])
+        # Look for trend and season in what the features do not explain.
+        design = np.column_stack([np.ones(len(y)), x.values])
+        base = y - design @ np.linalg.lstsq(design, y.values, rcond=None)[0]
+    d, D = choose_differences(base, name, m)
+
+    # Differencing first gives the same comparison as the full model, and is much faster for long seasons.
+    values, features = y.values, None if x is None or name != "SARIMAX" else x.values
+    def change(v):
+        v = v[m:] - v[:-m] if D else v
+        return np.diff(v, d, axis=0)
+    values, features = change(values), None if features is None else change(features)
+    constant = cfg.constant and d + D <= 1
+
+    ps = {"MA": [0], "AR": range(1, 5), "ARMA": range(1, 4)}.get(name, range(4))
+    qs = {"AR": [0], "MA": range(1, 5), "ARMA": range(1, 4)}.get(name, range(4))
+    seasonals = [(0, 0)]
+    if seasonal_model:
+        if m <= LONG_SEASON:
+            seasonals = list(product(range(2), range(2)))
+        else:
+            seasonals = [(0, 0), (0, 1) if D else (1, 0)]
+        seasonals = [s for s in seasonals if (max(s) + D) * m <= MAX_LAGS]
+        if name == "SARIMA" and not D:
+            seasonals = [s for s in seasonals if any(s)]  # Without a seasonal term it would be ARIMA.
+        if not seasonals:
+            raise ValueError("The season is too long for SARIMA. Use Prophet for long cycles.")
+    allowed = [(p, q, P, Q) for p in ps for q in qs for P, Q in seasonals]
+    terms_besides = 2 + (0 if features is None else features.shape[1])  # The constant, the variance and the features.
+    allowed = [t for t in allowed if sum(t) + terms_besides + 1 < len(values)]
+    if not allowed:
+        raise ValueError("The training data is too short for the search. Set the orders yourself.")
+    tried, unstable = {}, {}
+
+    def aicc(terms):
+        if terms not in tried:
+            p, q, P, Q = terms
+            tried[terms] = np.inf
+            try:
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore")
+                    fit = ARIMA(values, exog=features, order=(p, 0, q),
+                                seasonal_order=(P, 0, Q, m) if P or Q else (0, 0, 0, 0),
+                                trend="c" if constant else "n").fit(low_memory=True, method_kwargs={"maxiter": 50})
+                roots = np.abs(np.concatenate([fit.arroots, fit.maroots]))
+                # As in auto.arima, skip models at the edge of being unstable.
+                if np.isfinite(fit.aicc):
+                    (unstable if (roots < 1.01).any() else tried)[terms] = float(fit.aicc)
+            except (ValueError, np.linalg.LinAlgError):
+                pass
+        return tried[terms]
+
+    if len(allowed) <= 16:
+        best = min(allowed, key=aicc)
+    else:
+        # Start from a few models, and move to a better neighbor until there is none.
+        rich = max(seasonals)
+        starts = [t for t in [(2, 2, *rich), (0, 0, *seasonals[0]), (1, 0, *max(seasonals, key=lambda s: (s[0], -s[1]))),
+                  (0, 1, *max(seasonals, key=lambda s: (s[1], -s[0])))] if t in allowed] or allowed[:1]
+        best = min(starts, key=aicc)
+        while True:
+            near = [t for t in allowed if t != best and max(abs(t[0] - best[0]), abs(t[1] - best[1])) <= 1
+                    and ((t[:2] == best[:2]) or (t[2:] == best[2:]))]
+            better = next((t for t in near if aicc(t) < aicc(best)), None)
+            if better is None:
+                break
+            best = better
+    if not np.isfinite(tried[best]):
+        if not unstable:
+            raise ValueError("The search found no model that fits. Set the orders yourself.")
+        # Every model is at the edge, for example MA on a series with a trend. Keep the best one anyway.
+        tried = unstable
+        best = min(tried, key=tried.get)
+
+    def settings(terms):
+        p, q, P, Q = terms
+        return replace(cfg, order=(p, d, q), seasonal=(P, D, Q) if seasonal_model else cfg.seasonal)
+    ranking = sorted((t for t in tried if np.isfinite(tried[t])), key=tried.get)
+    table = pd.DataFrame({"Model": [arima_label(name, settings(t)) for t in ranking],
+                          "AICc": [tried[t] for t in ranking]})
+    return settings(best), table
+
+
+def tune_prophet(y, horizon, cfg):
+    """Trend flexibility with the lowest MAE when forecasting up to three later parts of the training data."""
+    windows = min(3, (len(y) - max(2 * cfg.season, 8)) // horizon)
+    if windows < 1:
+        raise ValueError("The training data is too short to tune the trend flexibility. Set it yourself.")
+    errors = []
+    for flexibility in FLEXIBILITIES:
+        candidate = replace(cfg, flexibility=flexibility)
+        parts = []
+        for i in range(windows, 0, -1):
+            end = len(y) - i * horizon
+            parts.append(np.abs(forecast(y.iloc[:end], horizon, "Prophet", candidate).values
+                                - y.values[end:end + horizon]))
+        errors.append(float(np.mean(parts)))
+    table = pd.DataFrame({"Trend flexibility": FLEXIBILITIES, "MAE": errors}).sort_values("MAE", kind="stable")
+    table.attrs["windows"] = windows
+    return replace(cfg, flexibility=float(table.iloc[0, 0])), table.reset_index(drop=True)
 
 
 def arima_summary(fit, name, cfg, features=()):

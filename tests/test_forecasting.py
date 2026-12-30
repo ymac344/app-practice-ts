@@ -6,9 +6,10 @@ import pandas as pd
 import pytest
 from streamlit.testing.v1 import AppTest
 
-from forecasting import (FAMILIES, FORMULAS, HIDDEN_MODELS, MODELS, NOTES, SIMULATED, Settings, arima_label, backtest,
+from forecasting import (FAMILIES, FORMULAS, HIDDEN_MODELS, MODELS, NOTES, SIMULATED, Settings, arima_fit, arima_label, backtest,
                          best_alpha, binary_columns, combine, default_target, difference, fill_zeros,
-                         forecast, missing_dates, prepare, scores, ses, simulate, smoothing_parameters)
+                         forecast, missing_dates, prepare, scores, ses, simulate, smoothing_parameters,
+                         tune_arima, tune_prophet)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -311,3 +312,97 @@ def test_score_explanation():
     best = app.session_state["runs"][next(s for s in app.selectbox if s.label == "Show the calculation for").value]
     mae = (best - prepare(pd.read_csv(ROOT / "data/daily_demand.csv"), "date", "units").loc[best.index]).abs().mean()
     assert any("MAE" in f.value and f"= {mae:.2f}" in f.value for f in app.latex)
+
+
+@pytest.mark.parametrize("model, name, label", [("AR(1)", "AR", "AR(1)"), ("MA(2)", "MA", "MA(2)"),
+                                                ("ARMA(1,1)", "ARMA", "ARMA(1,1)"), ("ARIMA(1,1,0)", "ARIMA", "ARIMA(1,1,0)")])
+def test_search_finds_the_simulated_model(model, name, label):
+    y = prepare(simulate(model, 93, 300), "week", "sales")
+    cfg, table = tune_arima(y, name, Settings())
+    assert arima_label(name, cfg) == table.Model[0] == label
+    assert table.AICc.is_monotonic_increasing
+
+
+def test_search_respects_each_method(series):
+    x = pd.DataFrame({"promo": np.arange(len(series)) % 5 == 0}, index=series.index).astype(float)
+    for name in ("AR", "MA", "ARMA", "ARIMA", "SARIMA", "SARIMAX"):
+        cfg, table = tune_arima(series, name, Settings(), x)
+        (p, d, q), (P, D, Q) = cfg.order, cfg.seasonal
+        assert name not in ("AR", "MA", "ARMA") or d == 0
+        assert name != "AR" or p and not q
+        assert name != "MA" or q and not p
+        assert name != "ARMA" or p and q
+        assert name != "SARIMA" or P or D or Q
+        assert d + (D if name.startswith("SARIMA") else 0) <= 2
+        assert np.isfinite(forecast(series, 7, name, cfg, x.reindex(series.index.append(
+            pd.date_range(series.index[-1], periods=8)[1:]), fill_value=0))).all()
+
+
+def test_search_ranks_like_the_full_models():
+    # Differencing before the fit must not change the comparison between models.
+    y = prepare(pd.read_csv(ROOT / "data/airline_passengers.csv"), "month", "passengers")
+    cfg, table = tune_arima(y, "SARIMA", Settings(season=12))
+    assert cfg.seasonal[1] == 1 and cfg.order[1] == 1
+    full = {}
+    for order, seasonal in [((1, 1, 0), (0, 1, 0)), ((0, 1, 1), (0, 1, 0)), ((2, 1, 2), (1, 1, 1))]:
+        candidate = Settings(season=12, order=order, seasonal=seasonal)
+        full[arima_label("SARIMA", candidate)] = arima_fit(y, "SARIMA", candidate).aicc
+    np.testing.assert_allclose(table.set_index("Model").AICc[list(full)], list(full.values()), atol=0.05)
+
+
+def test_search_on_a_flat_or_short_series(series):
+    flat = pd.Series(5.0, index=series.index[:30])
+    for y in (flat, series.iloc[:15]):
+        for name in ("AR", "MA", "ARMA", "ARIMA", "SARIMA"):
+            try:
+                cfg, _ = tune_arima(y, name, Settings())
+            except ValueError as error:
+                assert str(error).endswith(".")
+            else:
+                assert np.isfinite(forecast(y, 3, name, cfg)).all()
+
+
+def test_tune_prophet(series):
+    cfg, table = tune_prophet(series, 14, Settings())
+    assert cfg.flexibility == table["Trend flexibility"][0] and len(table) == 5 and table.attrs["windows"] == 3
+    with pytest.raises(ValueError, match="too short"):
+        tune_prophet(series.iloc[:20], 14, Settings())
+
+
+def test_automatic_settings_app():
+    app = start("Airline passengers")
+    for label in CONTINUE:
+        click(app, label)
+    app.multiselect(key="methods").set_value(["Naive", "ARIMA", "SARIMA", "Prophet"]).run()
+    app.radio(key="arima_choice").set_value("Automatic").run()
+    app.radio(key="prophet_choice").set_value("Automatic").run()
+    click(app, "Compare on validation data")
+    state = app.session_state
+    y, horizon = state["series"].y, state["split"].horizon
+    training = y.iloc[:-2 * horizon]
+    # Only the training data matters: the search repeated on it gives the same settings.
+    assert state["tuned"]["SARIMA"][0] == tune_arima(training, "SARIMA", state["setup"].cfg)[0]
+    assert state["arima"]["SARIMA"]["Model"] == state["tuned"]["SARIMA"][1].Model[0]
+    chosen = state["tuned"]["SARIMA"][0]
+    click(app, "Continue to the final test")
+    next(s for s in app.selectbox if s.label == "Method to take forward").set_value("SARIMA").run()
+    click(app, "Reveal final test")
+    np.testing.assert_allclose(app.session_state["final"], forecast(y.iloc[:-horizon], horizon, "SARIMA", chosen))
+    click(click(app, "Continue to the forecast"), "Forecast future periods")
+    # Setting the values by hand again clears the automatic ones.
+    stage(app, 4).radio(key="arima_choice").set_value("Set them myself").run()
+    assert not app.session_state["tuned"] and not app.session_state["runs"]
+    assert any(n.label == "Past values (p)" for n in app.number_input)
+
+
+@pytest.mark.parametrize("freq, text", [
+    ("W-MON", "**W-MON**: weekly, dated on Mondays."), ("2W-SUN", "**2W-SUN**: every 2 weeks, dated on Sundays."),
+    ("B", "**B**: weekdays only, Monday to Friday."), ("MS", "**MS**: monthly, dated on the first day of the month."),
+    ("QS-JAN", "in January."), ("QE-DEC", "in December."), ("h", "**h**: hourly."), ("BMS", "**BMS**: the spacing")])
+def test_frequency_question_mark(monkeypatch, freq, text):
+    dates = pd.date_range("2020-01-01", periods=60, freq=freq)
+    frame = pd.DataFrame({"when": dates.strftime("%Y-%m-%d %H:%M"), "sales": np.arange(60) % 7 + 50})
+    monkeypatch.setattr(pd, "read_csv", lambda *args, **kwargs: frame)
+    app = start()
+    assert not app.exception and not app.error
+    assert any(text in m.help for m in app.markdown if m.help)
