@@ -1,5 +1,6 @@
 """Run with streamlit run app.py."""
 import hashlib
+import html
 import inspect
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -15,8 +16,9 @@ from statsmodels.tsa.stattools import acf
 
 from branding import BANNER, STYLES, NAVY, BLUE
 from export import eastern_time, new_session_id, workbook
-from forecasting import (ALPHAS, ARIMA_MODELS, FAMILIES, FLEXIBILITIES, FORMULAS, MODELS, NOTES, SIMULATED, SMOOTHING, Settings, backtest,
+from forecasting import (ALPHAS, ARIMA_MODELS, FAMILIES, FLEXIBILITIES, FORMULAS, LEVEL, MODELS, NOTES, SIMULATED, SMOOTHING, Settings, backtest,
                          best_alpha, binary_columns, combine, default_target, difference, fill_zeros, forecast,
+                         forecast_range,
                          future_dates, missing_dates, prepare, scores, ses, simulate, smoothing_parameters,
                          tune_arima, tune_prophet)
 
@@ -172,6 +174,20 @@ Too high, and it follows the noise.
 The app hides up to three blocks of h periods at the end of the **training data**, forecasts each from the periods before it, \
 and keeps the value with the lowest MAE. This is temporal cross-validation inside the training set. \
 [Prophet documentation](https://meta.github.io/prophet/docs/diagnostics.html)""",
+    "range": f"""If the method describes the series well, about {LEVEL * 10:.0f} of 10 actual values fall inside the range \
+(an {LEVEL:.0%} prediction interval).
+
+- **Simple methods and exponential smoothing:** from the size of the past one-period-ahead errors, and how these errors add up over time \
+([formulas](https://otexts.com/fpp3/prediction-intervals.html)).
+- **ARIMA family and SARIMAX:** from the variance of the errors that the model estimates.
+- **Prophet:** simulated, with noise and possible changes of the trend ([details](https://meta.github.io/prophet/docs/uncertainty_intervals.html)).
+
+**What it leaves out:** the method or its parameters may be wrong, the future may differ from the past, and planned feature values \
+may change. Except for Prophet's trend, errors are assumed to follow a normal distribution, so rare large peaks are not covered well. \
+The range can also go below zero.""",
+    "all_tests": """Every method that you compared was refitted on the training and validation data, and then forecast the last h periods.
+
+The method with the lowest validation error is not always the best one in the test. The errors of one short period depend on chance.""",
     "final": """The last h periods stay hidden while you compare methods.
 
 The method that you choose is refitted on everything before the test, including the validation data. \
@@ -281,15 +297,21 @@ def validation_table():
     return pd.DataFrame({name: scores(state.series.y, run) for name, run in state.runs.items()}).T.sort_values("MAE")
 
 
-def chart(actual, predictions=None):
+def chart(actual, predictions=None, band=None):
     fig = go.Figure()
+    if band is not None:
+        fig.add_scatter(x=band.index, y=band.High, name="High", mode="lines", line=dict(width=0), showlegend=False)
+        fig.add_scatter(x=band.index, y=band.Low, name="Low", mode="lines", line=dict(width=0), showlegend=False,
+                        fill="tonexty", fillcolor="rgba(0,62,255,0.15)")
+        fig.add_scatter(x=[None], y=[None], name=f"{LEVEL:.0%} range", mode="markers",
+                        marker=dict(symbol="square", size=12, color="rgba(0,62,255,0.25)"))
     fig.add_scatter(x=actual.index, y=actual, name="Observed", line=dict(color=NAVY, width=2))
     for name, series in (predictions or {}).items():
         i = list(MODELS).index(name)
         fig.add_scatter(x=series.index, y=series, name=name,
                         line=dict(color=PALETTE[i % len(PALETTE)], dash="dash" if i >= len(PALETTE) else "solid"))
     fig.update_layout(height=330, hovermode="x unified", margin=dict(l=5, r=5, t=5, b=5),
-                      legend=dict(orientation="h", y=-0.22), yaxis_title=str(target))
+                      legend=dict(orientation="h", y=-0.22, traceorder="normal"), yaxis_title=str(target))
     st.plotly_chart(fig, width="stretch")
 
 
@@ -430,9 +452,25 @@ def download(label, frame, filename):
     st.download_button(label, frame.to_csv(), filename, "text/csv", on_click="ignore")
 
 
+def other_columns(index):
+    """The other numeric columns of the series on these dates, without those that never change."""
+    data, date = state.series.data, state.series.date
+    columns = [c for c in data.select_dtypes(include="number") if c not in (date, state.series.target, state.series.filter_column)]
+    frame = data[columns].set_axis(pd.DatetimeIndex(pd.to_datetime(data[date], utc=True)).tz_localize(None)).reindex(index)
+    return frame.loc[:, frame.nunique() > 1]
+
+
 def with_dates(frame):
     """The dates of a table as its first column."""
     return frame.rename_axis("Date").reset_index()
+
+
+def future_table():
+    """The future forecast, with the ends of its range if there is one."""
+    table = state.future.to_frame()
+    if state.future_range is not None:
+        table[[f"Low ({LEVEL:.0%})", f"High ({LEVEL:.0%})"]] = state.future_range[["Low", "High"]]
+    return table
 
 
 def results_sheets():
@@ -478,11 +516,13 @@ def results_sheets():
     sheets["Validation forecasts"] = forecasts
     if state.final is not None:
         test = state.final
-        sheets["Final test scores"] = pd.DataFrame([{"Method": test.name, **scores(y, test)}])
+        sheets["Final test scores"] = pd.DataFrame(
+            [{"Method": name, "Chosen": "Yes" if name == test.name else "No", **scores(y, run)} for name, run in state.tests.items()]
+        ).sort_values("MAE", kind="stable")
         actual = y.loc[test.index]
         sheets["Final test forecasts"] = with_dates(pd.DataFrame({"Observed": actual, test.name: test, "Error": test - actual}))
     if state.future is not None:
-        future = state.future.to_frame()
+        future = future_table()
         if state.future.name == "SARIMAX" and state.plan is not None:
             future = future.join(state.plan)  # The feature values that the student planned.
         sheets["Future forecast"] = with_dates(future)
@@ -529,7 +569,8 @@ def open_stage(i):
 
 def clear_results():
     state.runs, state.issues, state.parameters, state.arima, state.tuned = {}, [], {}, {}, {}
-    state.final = state.future = state.plan = None
+    state.final = state.future = state.future_range = state.plan = None
+    state.tests = {}
     state.reached = min(state.reached, STAGES.index(COMPARE))
 
 
@@ -724,13 +765,21 @@ def analysis_page():
         ["Time plot", "Seasonal plot", "Autocorrelation", "Decomposition", "Differencing"])
     with time_tab:
         fig = go.Figure()
-        fig.add_scatter(x=training.index, y=training, name="Observed", line=dict(color=NAVY, width=1.5))
+        details = other_columns(training.index)
+        hover = "".join(f"<br>{html.escape(str(c)).replace('%{', '{')}: %{{customdata[{i}]:,.6~g}}" for i, c in enumerate(details))
+        fig.add_scatter(x=training.index, y=training, name="Observed", line=dict(color=NAVY, width=1.5),
+                        customdata=details.to_numpy(), hovertemplate="<b>%{y:,.6~g}</b>" + hover)
         fig.add_scatter(x=training.index, y=training.rolling(season).mean(), name=f"Average of the last {season} periods",
                         line=dict(color="#D57A00", width=2.5))
-        show(fig, yaxis_title=str(target), legend=dict(orientation="h", y=1.12))
+        show(fig, yaxis_title=str(target), legend=dict(orientation="h", y=1.12), hovermode="x unified",
+             xaxis_hoverformat="%Y-%m-%d", hoverlabel_namelength=-1)
         st.caption("The values in the order they were observed. Always start here. Do you see a trend, seasonality or cycles? "
                    "Seasonality has a fixed and known period. Cycles do not. "
                    "Averaging over a full season cancels the seasonality.")
+        if len(details.columns):
+            st.caption(f"**Point at a period** to also see {', '.join(map(str, details.columns))}. The plot shows every other numeric "
+                       "column that changes in the training data" + (", as an average of the rows of each date." if state.series.combined else ".")
+                       + " Most time series methods don't see these columns. SARIMAX can use some of them.")
     with season_tab:
         seasonal_chart(training, season, freq)
         st.caption("The values by period of the season, with a separate line for each season. Recent seasons are darker. "
@@ -1073,6 +1122,13 @@ def test_page():
             except Exception as exc:
                 st.error(f"Final fit failed. {exc}")
                 return
+            state.tests, state.test_issues = {chosen: state.final}, []
+            with st.spinner("Testing the other methods too…"):
+                for name in table.index.drop(chosen):
+                    try:
+                        state.tests[name] = forecast(y.iloc[:-horizon], horizon, name, settings_for(name), state.setup.x)
+                    except Exception as exc:
+                        state.test_issues.append(f"{name} has no test scores. {exc}")
             st.rerun()
         return
     test = state.final
@@ -1081,6 +1137,16 @@ def test_page():
         col.metric("Test " + label, f"{value:.2f}", help=HELP[label])
     st.caption(f"Validation MAE was {table.MAE[test.name]:.2f}. Is the test error similar? If not, examine the data: did something change?")
     chart(y.iloc[-horizon:], {test.name: test})
+    st.markdown("**Test scores of all methods**", help=HELP["all_tests"])
+    results = pd.DataFrame([{"Method": name, "Your choice": "✓" if name == test.name else "", "Validation MAE": table.MAE[name],
+                             **{f"Test {label}": value for label, value in scores(y, run).items()}}
+                            for name, run in state.tests.items()]).sort_values("Test MAE", kind="stable")
+    st.dataframe(results.style.format("{:.2f}", subset=results.columns[2:]), hide_index=True, width="stretch",
+                 column_config={"Method": st.column_config.Column(width=240)})
+    for issue in state.test_issues:
+        st.warning(issue)
+    st.caption("These scores are for learning, not for choosing again, so your choice stays. If we chose the method by its test "
+               "error, the test would no longer tell us how well the method predicts new data.")
     with st.expander("How are the test scores computed?"):
         st.markdown(f"{test.name} was refitted on periods 1–{len(y) - horizon}. It then forecast periods "
                     f"{len(y) - horizon + 1}–{len(y)}.")
@@ -1112,7 +1178,7 @@ def future_page():
         scenario = pd.concat([x, edited])
         if state.plan is None or not state.plan.equals(edited):
             if state.plan is not None and not state.plan.equals(edited.reindex(state.plan.index)):
-                state.future = None
+                state.future = state.future_range = None
             state.plan = edited
     if st.button("Forecast future periods", type="primary"):
         try:
@@ -1120,12 +1186,25 @@ def future_page():
         except Exception as exc:
             st.error(f"Forecast failed. {exc}")
             return
+        try:
+            state.future_range, state.range_issue = forecast_range(y, steps, method, cfg, scenario), None
+        except Exception as exc:
+            state.future_range, state.range_issue = None, str(exc)
         st.rerun()
     if state.future is not None and len(state.future) == steps:
         future = state.future
-        chart(y.tail(max(3 * season, steps)), {method: future})
-        st.dataframe(future.to_frame().set_axis(date_labels(future.index)), width="stretch")
-        download("Download forecast", future, "forecast.csv")
+        band = state.future_range
+        chart(y.tail(max(3 * season, steps)), {method: future}, band)
+        if band is None:
+            st.info(f"There is no range for this forecast. {state.range_issue}")
+        else:
+            st.markdown(f"**The shaded area is an {LEVEL:.0%} range.** If {method} describes the series well, about "
+                        f"{LEVEL * 10:.0f} of 10 actual values will fall inside it.", help=HELP["range"])
+            st.caption("The range does not cover everything: the method may be wrong, or the future may differ from the past."
+                       + (" Here it goes below zero, because the method does not know that sales can't be negative."
+                          if band.Low.min() < 0 <= y.min() else ""))
+        st.dataframe(future_table().set_axis(date_labels(future.index)).style.format("{:.2f}"), width="stretch")
+        download("Download forecast", future_table(), "forecast.csv")
 
 
 for name, value in {"reached": 0, "series_id": None, "series": None, "split": None, "setup": None}.items():

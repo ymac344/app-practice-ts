@@ -1,6 +1,7 @@
 """Single-series forecasts. Each origin receives only its training prefix."""
 from dataclasses import dataclass, replace
 from itertools import product
+from statistics import NormalDist
 import warnings
 
 import numpy as np
@@ -77,6 +78,7 @@ HIDDEN_MODELS = {
 }
 
 ALPHAS = np.arange(1, 101) / 100
+LEVEL = 0.8  # The probability of the range around the forecast.
 FLEXIBILITIES = (0.001, 0.01, 0.05, 0.1, 0.5)
 LONG_SEASON = 24  # Longer seasons, such as 52 weeks, make SARIMA slow, so the search tries fewer seasonal terms.
 MAX_LAGS = 120  # The longest seasonal memory that SARIMA can fit in reasonable time.
@@ -203,11 +205,12 @@ def future_dates(y, n):
     return pd.date_range(y.index[-1], periods=n + 1, freq=y.index.freq, name="date")[1:]
 
 
-def prophet_fit(y, dates, cfg):
+def prophet_fit(y, dates, cfg, level=None):
+    """The forecast, or the lower and upper end of the range if a level is given."""
     from prophet import Prophet
 
     model = Prophet(yearly_seasonality=False, weekly_seasonality=False,
-                    daily_seasonality=False, uncertainty_samples=0,
+                    daily_seasonality=False, uncertainty_samples=2000 if level else 0, interval_width=level or 0.8,
                     changepoint_prior_scale=cfg.flexibility)
     # A Fourier cycle in observation steps also works for business days and months.
     def design(index, start):
@@ -223,6 +226,14 @@ def prophet_fit(y, dates, cfg):
     for column in train.columns[1:]:
         model.add_regressor(column, standardize=False)
     model.fit(train.assign(y=y.values))
+    if level:
+        # Prophet simulates the range with numpy's global generator. A fixed seed gives everyone the same range.
+        previous = np.random.get_state()
+        np.random.seed(411)
+        try:
+            return model.predict(design(dates, len(y)))[["yhat_lower", "yhat_upper"]].values.T
+        finally:
+            np.random.set_state(previous)
     return model.predict(design(dates, len(y)))["yhat"].values
 
 
@@ -570,6 +581,68 @@ def forecast(y, n, name, cfg, x=None):
     if name in ARIMA_MODELS:
         output.attrs["arima"] = summary
     return output
+
+
+def error_spread(y, n, name, cfg):
+    """The standard deviation of the forecast error 1 to n periods ahead, for the simple and smoothing methods.
+
+    It is the standard deviation of the one-period-ahead errors, times a factor that grows with the horizon.
+    Formulas from Hyndman and Athanasopoulos, Sections 5.5 and 8.7.
+    """
+    values, size, m = y.to_numpy(dtype=float), len(y), cfg.season
+    ahead = np.arange(1, n + 1)
+    if name == "Mean":
+        errors, estimated, growth = values - values.mean(), 1, np.full(n, 1 + 1 / size)
+    elif name == "Naive":
+        errors, estimated, growth = np.diff(values), 0, ahead
+    elif name == "Seasonal naive":
+        errors, estimated, growth = values[m:] - values[:-m], 0, (ahead - 1) // m + 1
+    elif name == "Drift":
+        changes = np.diff(values)
+        errors, estimated, growth = changes - changes.mean(), 1, ahead * (1 + ahead / (size - 1))
+    else:
+        if name == "Simple exponential smoothing":
+            alpha = cfg.alpha if cfg.alpha is not None else best_alpha(y)
+            errors = np.full(size - 1, ses(y, [alpha])[1][0])  # Same sum of squares as the one-period-ahead errors.
+            estimated, weights = int(cfg.alpha is None), np.full(n, alpha)
+        else:
+            fit = smoothing_fit(y, name, cfg)
+            errors, params = np.asarray(fit.resid), fit.params
+            alpha, beta = params["smoothing_level"], params["smoothing_trend"]
+            damping = params["damping_trend"] if name == "Holt with damped trend" else 1.0
+            estimated = 2 + (0 if cfg.smoothing is not None else len(SMOOTHING[name])) + (m - 1 if name == "Holt-Winters" else 0)
+            # How much an error in one period changes the forecast j periods later.
+            weights = alpha * (1 + beta * np.cumsum(damping ** ahead))
+            if name == "Holt-Winters":
+                weights = weights + params["smoothing_seasonal"] * (ahead % m == 0)
+        growth = 1 + np.concatenate([[0], np.cumsum(weights ** 2)[:-1]])
+    if len(errors) - estimated < 2:
+        raise ValueError("The series is too short to estimate a range.")
+    return np.sqrt((errors ** 2).sum() / (len(errors) - estimated) * growth)
+
+
+def forecast_range(y, n, name, cfg, x=None, level=LEVEL):
+    """The range around the forecast that should hold the actual value with this probability, if the method is right."""
+    dates = future_dates(y, n)
+    if name in ARIMA_MODELS:
+        train_x, future_x = arimax_inputs(x, y.index, dates) if name == "SARIMAX" else (None, None)
+        fit = arima_fit(y, name, cfg, train_x)
+        # The saved memory of the fit is not enough for a range, so run the same model once more in full.
+        fit.model.ssm.memory_conserve = 0
+        result = fit.model.filter(fit.params).get_forecast(n, exog=future_x).conf_int(alpha=1 - level)
+        low, high = np.asarray(result).T
+    elif name == "Prophet":
+        low, high = prophet_fit(y, dates, cfg, level)
+    elif name in FAMILIES["Simple methods"] or name in FAMILIES["Exponential smoothing"]:
+        center = forecast(y, n, name, cfg)
+        margin = NormalDist().inv_cdf((1 + level) / 2) * error_spread(y, n, name, cfg)
+        low, high = center - margin, center + margin
+    else:
+        raise ValueError(f"There is no range for {name}.")
+    result = pd.DataFrame({"Low": np.asarray(low), "High": np.asarray(high)}, index=dates)
+    if not np.isfinite(result).all(axis=None):
+        raise ValueError("The range is not finite.")
+    return result
 
 
 def backtest(y, horizon, folds, name, cfg, x=None):

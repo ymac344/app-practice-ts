@@ -7,7 +7,7 @@ import pytest
 from streamlit.testing.v1 import AppTest
 
 from export import new_session_id, workbook
-from forecasting import (FAMILIES, FORMULAS, HIDDEN_MODELS, MODELS, NOTES, SIMULATED, Settings, arima_fit, arima_label, backtest,
+from forecasting import (error_spread, forecast_range, FAMILIES, FORMULAS, HIDDEN_MODELS, MODELS, NOTES, SIMULATED, Settings, arima_fit, arima_label, backtest,
                          best_alpha, binary_columns, combine, default_target, difference, fill_zeros,
                          forecast, missing_dates, prepare, scores, ses, simulate, smoothing_parameters,
                          tune_arima, tune_prophet)
@@ -548,6 +548,9 @@ def test_export():
     sheets = exported(app)["sheets"]
     assert list(sheets) == [*basic, "Final test scores", "Final test forecasts"]
     assert len(sheets["Final test forecasts"]) == 14
+    tests = sheets["Final test scores"].set_index("Method")
+    assert set(tests.index) == {"Naive", "Holt", "ARIMA", "SARIMAX", "Prophet"} and (tests.Chosen == "Yes").sum() == 1
+    assert tests.MAE.is_monotonic_increasing and tests.Chosen[app.session_state["final"].name] == "Yes"
     # A new series keeps the session, but its results start again.
     stage(app, 1).radio(key="source").set_value("Airline passengers").run()
     assert exported(app)["disabled"]
@@ -556,6 +559,8 @@ def test_export():
         click(app, label)
     sheets = exported(app)["sheets"]
     assert sheets["Session"].Value[1] == session[0] and len(sheets["Future forecast"]) == 12
+    future = sheets["Future forecast"]
+    assert (future["Low (80%)"] < future.iloc[:, 1]).all() and (future.iloc[:, 1] < future["High (80%)"]).all()
     assert start().session_state["session_id"] != session[0]
 
 
@@ -565,3 +570,64 @@ def test_export_keeps_text_as_text():
     assert [c.data_type for c in book["A"]["A"]] == ["s"] * 3 and book["A"]["A3"].value == "ab"
     assert book["A"]["B3"].value is None
     assert len({new_session_id() for _ in range(1000)}) == 1000
+
+
+@pytest.mark.parametrize("name", MODELS)
+def test_range_is_around_the_forecast(series, name):
+    x = pd.DataFrame({"promo": np.arange(len(series) + 14) % 5 == 0},
+                     index=pd.date_range(series.index[0], periods=len(series) + 14)).astype(float)
+    center, band = forecast(series, 14, name, Settings(), x), forecast_range(series, 14, name, Settings(), x)
+    assert (band.Low < center).all() and (center < band.High).all()
+    pd.testing.assert_frame_equal(band, forecast_range(series, 14, name, Settings(), x))
+    if name != "Prophet":  # Prophet simulates its range.
+        np.testing.assert_allclose((band.Low + band.High) / 2, center)
+
+
+def test_ranges_of_equivalent_methods_match(series):
+    # ARIMA(0,1,0) without a constant is the naive method.
+    naive = forecast_range(series, 14, "Naive", Settings())
+    arima = forecast_range(series, 14, "ARIMA", Settings(order=(0, 1, 0), constant=False))
+    np.testing.assert_allclose(naive, arima, rtol=0.01)
+    # Simple exponential smoothing with alpha = 1 is the naive method too.
+    np.testing.assert_allclose(naive, forecast_range(series, 14, "Simple exponential smoothing", Settings(alpha=1.0)))
+
+
+@pytest.mark.parametrize("name, values, options", [
+    ("Holt", (0.4, 0.3), {}), ("Holt with damped trend", (0.4, 0.3, 0.9), {"damped_trend": True}),
+    ("Holt-Winters", (0.4, 0.3, 0.2), {"seasonal": "add", "seasonal_periods": 7})])
+def test_smoothing_range_grows_as_in_statsmodels(series, name, values, options):
+    from statsmodels.tsa.exponential_smoothing.ets import ETSModel
+    spread = error_spread(series, 20, name, Settings(smoothing=values))
+    model = ETSModel(series, error="add", trend="add", **options)
+    params = dict(zip(model.param_names, model.start_params))
+    params |= {"smoothing_level": values[0], "smoothing_trend": values[0] * values[1]}
+    params |= {"damping_trend": 0.9} if "damped" in name else {"smoothing_seasonal": 0.2} if options else {}
+    result = model.smooth(np.array([params[k] for k in model.param_names]))
+    variance = np.asarray(result.get_prediction(start=len(series), end=len(series) + 19).forecast_variance)
+    np.testing.assert_allclose((spread / spread[0]) ** 2, variance / variance[0])
+
+
+def test_all_test_scores_and_range_app():
+    app = start("E-retailer sales (Lecture 3)")
+    next(b for b in app.selectbox if b.label == "Value of sku").set_value(20).run()
+    for label in CONTINUE:
+        click(app, label)
+        if label == CONTINUE[1]:
+            assert any("Point at a period" in c.value and "price" in c.value and "vendor" not in c.value for c in app.caption)
+    for label in ["Compare on validation data", "Continue to the final test"]:
+        click(app, label)
+    assert not app.session_state["tests"]
+    next(s for s in app.selectbox if s.label == "Method to take forward").set_value("ARIMA").run()
+    click(app, "Reveal final test")
+    # Class Exercise 3 uses these numbers.
+    y = app.session_state["series"].y
+    test = {name: round(scores(y, run)["MAE"], 2) for name, run in app.session_state["tests"].items()}
+    validation = {name: round(scores(y, run)["MAE"], 2) for name, run in app.session_state["runs"].items()}
+    assert (validation["ARIMA"], validation["Mean"]) == (13.66, 14.67)
+    assert (test["ARIMA"], test["Mean"], test["Simple exponential smoothing"]) == (17.75, 16.61, 16.17)
+    table = next(d.value for d in app.dataframe if "Your choice" in d.value)
+    assert table[table["Your choice"] == "✓"].Method.tolist() == ["ARIMA"] and len(table) == len(test)
+    assert app.selectbox[0].disabled
+    click(click(app, "Continue to the forecast"), "Forecast future periods")
+    assert len(app.session_state["future_range"]) == 14
+    assert any("80% range" in m.value for m in app.markdown)

@@ -16,8 +16,8 @@ As in [MLPractice](https://practice-ml.streamlit.app/), the sidebar lists the st
 2. **Split the data.** Keep one validation window and the suggested season (m = 7 for daily data, 12 for monthly data).
 3. **Analyze the series.** Look at the time plot, the seasonal plot, the autocorrelation and the decomposition. Is there a trend? Is there a season? **Differencing** shows the series and its autocorrelation before and after taking differences.
 4. **Compare methods.** Start with the four simple methods, exponential smoothing, Holt-Winters and ARIMA. Each method has a card, as in MLPractice: select it, open **How it works**, follow the links to the documentation, and set its parameters. In the card of simple exponential smoothing, see how α changes the errors and the weights. Choose **Compare on validation data**. Does any method beat the best simple one? For ARIMA models, compare candidates by AIC and BIC too. By default, the app picks the parameters of every method. To try your own, choose **Set them myself** in the card of the method, and see whether they beat the automatic ones.
-5. **Final test.** Pick one method and **Reveal final test**. Is the error similar to the validation error? After seeing this window, treat further experiments on the same data as exploratory.
-6. **Forecast the future.** The method is refitted on all observed data. Download the forecasts before refreshing. Results live in the Streamlit session.
+5. **Final test.** Pick one method and **Reveal final test**. Is the error similar to the validation error? The app then also shows the test scores of the other methods. They are for learning, and your choice stays. After seeing this window, treat further experiments on the same data as exploratory.
+6. **Forecast the future.** The method is refitted on all observed data. The shaded area is an 80% range. Download the forecasts before refreshing. Results live in the Streamlit session.
 
 Question marks explain the abbreviations on each screen, such as W-MON, MAE, AIC and p, d, q.
 
@@ -28,7 +28,7 @@ Question marks explain the abbreviations on each screen, such as W-MON, MAE, AIC
 - **Session:** the app, a session ID, when the session started, when the file was exported (US Eastern time) and the dataset
 - **Split** and **Methods:** the settings, the model of each method and its parameters
 - **Validation scores** and **Validation forecasts**
-- **Final test scores**, **Final test forecasts** and **Future forecast**, if you completed those steps
+- **Final test scores** (all compared methods, with your choice marked), **Final test forecasts** (your choice) and **Future forecast** (with the range), if you completed those steps
 
 The session ID is random and has no personal data. It stays the same in every export until the page is refreshed, which starts a new session and clears the results.
 
@@ -74,7 +74,13 @@ These series use the models and parameters of the lecture's ARIMA family slides:
 
 The moving average, ridge regression, random forest and gradient boosting are not covered in the lecture's time series section and are hidden from the method picker. Their implementations and tests remain in place. The three ML models learn from a window of past targets and recursively use prior predictions. To restore any of them, import `HIDDEN_MODELS` in `app.py`, merge it into `MODELS` before rendering the picker, and add an input for `Settings.window`, which sets the moving average window and the ML lag count.
 
-The app produces point forecasts. Check for implausible values, including negative demand, before using results.
+### Range around the forecast
+
+Step 6 shows an 80% prediction interval. For the simple methods and exponential smoothing, it uses the standard deviation of the one-period-ahead errors and how errors add up over the horizon ([Hyndman and Athanasopoulos, Section 5.5](https://otexts.com/fpp3/prediction-intervals.html); for exponential smoothing, the additive error models of Section 8.7). For the ARIMA family and SARIMAX, it comes from the fitted model in statsmodels. Prophet simulates noise and changes of the trend, with a fixed seed. The range leaves out the uncertainty about the method, its parameters and the planned features, assumes normal errors, and can go below zero. If a series is too short to estimate it, the app says so and shows the forecast alone.
+
+**Time plot.** Pointing at a period also shows every other numeric column that changes in the training data.
+
+Check for implausible values, including negative demand, before using results.
 
 ## Run locally
 
