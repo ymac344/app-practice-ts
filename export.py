@@ -9,6 +9,8 @@ from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from openpyxl.styles import Alignment, Font
 import pandas as pd
 
+LOADED = __import__("os").stat(__file__).st_mtime_ns  # app.py loads this module again when the file changes.
+
 LETTERS = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"  # Without 0, 1, I, L and O, which are easy to confuse.
 
 

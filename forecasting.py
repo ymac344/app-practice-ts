@@ -11,6 +11,8 @@ from statsmodels.tsa.holtwinters import ExponentialSmoothing
 from statsmodels.tsa.seasonal import STL
 from statsmodels.tsa.stattools import kpss
 
+LOADED = __import__("os").stat(__file__).st_mtime_ns  # app.py loads this module again when the file changes.
+
 # Lecture 3 order.
 FAMILIES = {
     "Simple methods": ["Mean", "Naive", "Seasonal naive", "Drift"],

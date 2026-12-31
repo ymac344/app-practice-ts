@@ -1,6 +1,7 @@
 """Run with streamlit run app.py."""
 import hashlib
 import html
+import importlib
 import inspect
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -13,6 +14,15 @@ from plotly.subplots import make_subplots
 import streamlit as st
 from statsmodels.tsa.seasonal import seasonal_decompose
 from statsmodels.tsa.stattools import acf
+
+import branding
+import export
+import forecasting
+
+# After an update, the hosted app can keep an old version of a module in memory. Load it again if its file has changed.
+for module in (branding, export, forecasting):
+    if getattr(module, "LOADED", None) != Path(module.__file__).stat().st_mtime_ns:
+        importlib.reload(module)
 
 from branding import BANNER, STYLES, NAVY, BLUE
 from export import eastern_time, new_session_id, workbook

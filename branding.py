@@ -2,6 +2,8 @@
 
 from urllib.parse import quote
 
+LOADED = __import__("os").stat(__file__).st_mtime_ns  # app.py loads this module again when the file changes.
+
 NAVY = "#001E5F"
 BLUE = "#003EFF"
 GOLD = "#FFC200"
