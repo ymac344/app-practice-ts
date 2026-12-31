@@ -77,6 +77,7 @@ HIDDEN_MODELS = {
     "Gradient boosting": "Fit successive trees to correct errors in lag-based predictions.",
 }
 
+SEASON_ONLY = ("Seasonal naive", "Holt-Winters", "SARIMA")  # Without a season, these are other methods.
 ALPHAS = np.arange(1, 101) / 100
 LEVEL = 0.8  # The probability of the range around the forecast.
 FLEXIBILITIES = (0.001, 0.01, 0.05, 0.1, 0.5)
@@ -94,7 +95,7 @@ SMOOTHING = {
 
 @dataclass(frozen=True)
 class Settings:
-    season: int = 7
+    season: int = 7  # 1: no season
     window: int = 7
     order: tuple = (1, 1, 1)
     seasonal: tuple = (1, 0, 0)
@@ -142,6 +143,33 @@ def infer_frequency(index):
         return None
     with pd.option_context("future.infer_freq_returns_offset", True):
         return pd.infer_freq(index)
+
+
+# The usual season of each frequency: its length in periods, and how to say it.
+USUAL_SEASONS = {
+    **dict.fromkeys(["MS", "ME", "BMS", "BME", "WOM"], (12, "year", "Monthly data")),
+    **dict.fromkeys(["QS", "QE", "BQS", "BQE"], (4, "year", "Quarterly data")),
+    "W": (52, "year", "Weekly data"), "D": (7, "week", "Daily data"), "B": (5, "week", "Data for weekdays only"),
+    "h": (24, "day", "Hourly data"), "min": (1440, "day", "Data by the minute"),
+}
+MAX_SEASON = 365
+
+
+def suggest_season(training):
+    """The season to start with, or None for no season, and the reason. It looks only at the training data."""
+    base = training.index.freqstr.partition("-")[0]
+    unit = base.lstrip("0123456789")
+    steps = int(base.removesuffix(unit) or 1)
+    length, cycle, data = USUAL_SEASONS.get(unit, (1, "", ""))
+    season = length // steps
+    if season < 2 or length % steps:
+        return None, "Data with this frequency has no usual season."
+    if season > MAX_SEASON:
+        return None, f"A season of one {cycle} would have {season:,} periods, which is too long for these methods."
+    if len(training) < 2 * season:
+        return None, (f"{data} often repeats every {cycle}, but a season of one {cycle} needs at least two full {cycle}s of "
+                      f"training data ({2 * season} periods). Here there are {len(training)}.")
+    return season, f"{data} often repeats every {cycle}, and the training data has at least two full {cycle}s."
 
 
 def missing_dates(index):
@@ -355,7 +383,7 @@ def choose_differences(y, name, season):
     if name in ("AR", "MA", "ARMA"):
         return 0, 0
     D = 0
-    if name in ("SARIMA", "SARIMAX"):
+    if name in ("SARIMA", "SARIMAX") and season > 1:
         D = int(seasonal_strength(y, season) >= 0.64)
     values = y.values[season:] - y.values[:-season] if D else y.values
     d = 0
@@ -370,7 +398,9 @@ def tune_arima(y, name, cfg, x=None):
     Returns the settings and a table of the models tried. All of them share d and D, so their AICc values are comparable.
     """
     m = cfg.season
-    seasonal_model = name in ("SARIMA", "SARIMAX")
+    if name == "SARIMA" and m < 2:
+        raise ValueError("SARIMA needs a season.")
+    seasonal_model = name in ("SARIMA", "SARIMAX") and m > 1
     if seasonal_model and len(y) < 2 * m:
         raise ValueError("Use at least two full seasons in the first training window.")
     base = y
@@ -451,7 +481,7 @@ def tune_arima(y, name, cfg, x=None):
 
     def settings(terms):
         p, q, P, Q = terms
-        return replace(cfg, order=(p, d, q), seasonal=(P, D, Q) if seasonal_model else cfg.seasonal)
+        return replace(cfg, order=(p, d, q), seasonal=(P, D, Q))
     ranking = sorted((t for t in tried if np.isfinite(tried[t])), key=tried.get)
     table = pd.DataFrame({"Model": [arima_label(name, settings(t)) for t in ranking],
                           "AICc": [tried[t] for t in ranking]})
@@ -547,6 +577,8 @@ def simulate(model, seed, n=100):
 def forecast(y, n, name, cfg, x=None):
     dates = future_dates(y, n)
     s = cfg.season
+    if name in SEASON_ONLY and s < 2:
+        raise ValueError(f"{name} needs a season.")
     if name in ("Seasonal naive", "Holt-Winters", "Prophet") and len(y) < 2 * s:
         raise ValueError("Use at least two full seasons in the first training window.")
     if name in ("Moving average", "Ridge regression", "Random forest", "Gradient boosting") and cfg.window >= len(y):

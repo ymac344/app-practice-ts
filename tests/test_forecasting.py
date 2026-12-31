@@ -7,9 +7,9 @@ import pytest
 from streamlit.testing.v1 import AppTest
 
 from export import new_session_id, workbook
-from forecasting import (error_spread, forecast_range, FAMILIES, FORMULAS, HIDDEN_MODELS, MODELS, NOTES, SIMULATED, Settings, arima_fit, arima_label, backtest,
+from forecasting import (error_spread, forecast_range, FAMILIES, FORMULAS, HIDDEN_MODELS, MODELS, NOTES, SEASON_ONLY, SIMULATED, Settings, arima_fit, arima_label, backtest,
                          best_alpha, binary_columns, combine, default_target, difference, fill_zeros,
-                         forecast, missing_dates, prepare, scores, ses, simulate, smoothing_parameters,
+                         forecast, missing_dates, prepare, scores, ses, simulate, smoothing_parameters, suggest_season,
                          tune_arima, tune_prophet)
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -29,7 +29,11 @@ def click(app, label):
 def choose(app, names):
     """Select these methods and no others."""
     for name in MODELS:
-        box = app.checkbox(key=f"use {name}")
+        try:
+            box = app.checkbox(key=f"use {name}")
+        except KeyError:
+            assert name not in names  # Not available without a season.
+            continue
         if box.value != (name in names):
             box.set_value(name in names).run()
     assert not app.exception and not app.error
@@ -495,6 +499,59 @@ def test_retail_app():
     for label in ["Compare on validation data", "Continue to the final test", "Reveal final test", "Continue to the forecast"]:
         click(app, label)
     assert list(app.session_state["runs"]) == ["Naive", "ARIMA", "SARIMAX"]
+
+
+@pytest.mark.parametrize("freq, n, season", [
+    ("D", 14, 7), ("D", 13, None), ("B", 40, 5), ("h", 60, 24), ("2h", 60, 12), ("15min", 200, 96), ("min", 4000, None),
+    ("W-MON", 104, 52), ("W-MON", 103, None), ("2W-MON", 60, 26), ("MS", 24, 12), ("ME", 23, None), ("2MS", 30, 6),
+    ("QS", 20, 4), ("QE", 7, None), ("YS", 30, None), ("5D", 60, None)])
+def test_suggested_season(freq, n, season):
+    y = pd.Series(np.arange(n), index=pd.date_range("2024-01-01", periods=n, freq=freq))
+    found, reason = suggest_season(y)
+    assert found == season and reason
+
+
+@pytest.mark.parametrize("dataset, model, season", [
+    ("Daily demand", None, 7), ("Airline passengers", None, 12), ("E-retailer sales (Lecture 3)", None, None),
+    *[("Simulated ARIMA series", m, 12 if m == "SARIMA" else None) for m in SIMULATED]])
+def test_season_of_each_dataset(dataset, model, season):
+    app = start(dataset)
+    if model:
+        next(b for b in app.selectbox if b.label == "Model").set_value(model).run()
+    click(app, CONTINUE[0])
+    assert app.session_state["split"].season == season
+    assert any("Suggested:" in c.value for c in app.caption)
+    click(click(app, CONTINUE[1]), CONTINUE[2])
+
+
+def test_no_season_app():
+    app = start("E-retailer sales (Lecture 3)")
+    click(app, CONTINUE[0])
+    click(app, CONTINUE[1])
+    assert sum("no season" in i.value for i in app.info) == 2
+    click(app, CONTINUE[2])
+    for name in SEASON_ONLY:
+        box = app.checkbox(key=f"unavailable {name}")
+        assert box.disabled and not box.value
+    app.checkbox(key="use SARIMAX").check().run()
+    app.checkbox(key="use Prophet").check().run()
+    app.radio(key="SARIMAX choice").set_value("Set them myself").run()
+    assert not any("Seasonal" in n.label for n in app.number_input)
+    click(app, "Compare on validation data")
+    assert not app.warning
+    assert set(app.session_state["runs"]) == {"Mean", "Naive", "Drift", "Simple exponential smoothing", "ARIMA", "SARIMAX", "Prophet"}
+    assert app.session_state["arima"]["SARIMAX"]["Model"] == "SARIMAX(1,1,1)"
+    assert exported(app)["sheets"]["Split"].set_index("Field").Value["Periods in a season (m)"] == "No season"
+    app.radio(key="SARIMAX choice").set_value("Automatic").run()
+    click(app, "Compare on validation data")
+    assert "m=" not in app.session_state["arima"]["SARIMAX"]["Model"] and not app.warning
+    # The student can test a season, and then all the methods are back.
+    stage(app, 2)
+    next(b for b in app.radio if b.label == "Season").set_value("Repeats every m periods").run()
+    assert app.session_state["split"].season == 4
+    assert not any("Compare" in o for o in app.radio(key="stage").options) or app.session_state["runs"] == {}
+    stage(app, 4)
+    assert app.checkbox(key="use Seasonal naive").value and app.checkbox(key="use Holt-Winters").value
 
 
 def test_about_the_app():

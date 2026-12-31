@@ -16,11 +16,12 @@ from statsmodels.tsa.stattools import acf
 
 from branding import BANNER, STYLES, NAVY, BLUE
 from export import eastern_time, new_session_id, workbook
-from forecasting import (ALPHAS, ARIMA_MODELS, FAMILIES, FLEXIBILITIES, FORMULAS, LEVEL, MODELS, NOTES, SIMULATED, SMOOTHING, Settings, backtest,
+from forecasting import (ALPHAS, ARIMA_MODELS, FAMILIES, FLEXIBILITIES, FORMULAS, LEVEL, MAX_SEASON, MODELS, NOTES, SEASON_ONLY,
+                         SIMULATED, SMOOTHING, Settings, backtest,
                          best_alpha, binary_columns, combine, default_target, difference, fill_zeros, forecast,
                          forecast_range,
                          future_dates, missing_dates, prepare, scores, ses, simulate, smoothing_parameters,
-                         tune_arima, tune_prophet)
+                         suggest_season, tune_arima, tune_prophet)
 
 ROOT = Path(__file__).parent
 st.set_page_config(page_title="TimeSeriesPractice", page_icon="📈", layout="wide")
@@ -59,6 +60,7 @@ SIMULATION = "Simulated ARIMA series"
 UPLOAD = "Upload CSV or Excel"
 COMPARE, TEST = "4 · Compare methods", "5 · Final test"
 STAGES = ["1 · Choose a series", "2 · Split the data", "3 · Analyze the series", COMPARE, TEST, "6 · Forecast the future"]
+NO_SEASON, HAS_SEASON = "No season", "Repeats every m periods"
 REPOSITORY = "https://github.com/ymac344/app-practice-ts/blob/main"
 # Shown behind the question mark next to each dataset.
 ABOUT = {
@@ -110,11 +112,16 @@ All h periods are forecast from the same starting point, without seeing the actu
 This is why simple exponential smoothing gives a flat line.""",
     "season": """**m** is the number of periods until the pattern repeats.
 
-- **7** for daily data with a weekly pattern, **5** for weekdays only
-- **12** for monthly data with a yearly pattern
-- **52** for weekly data, or 4 with less than two years of training data
+The app suggests the usual season for the dates, if the training data has at least two full seasons:
 
-It doesn't change the split. Seasonal naive, Holt-Winters, SARIMA, SARIMAX and Prophet use it, and so do the plots.""",
+- **7** for daily data (a week), **5** for weekdays only
+- **24** for hourly data (a day)
+- **52** for weekly data, **12** for monthly data and **4** for quarterly data (a year)
+
+Otherwise it suggests **No season**. The plots in step 3 help you check. You can come back and change it.
+
+It doesn't change the split. Seasonal naive, Holt-Winters, SARIMA, SARIMAX and Prophet use it, and so do the plots. \
+Without a season, seasonal naive, Holt-Winters and SARIMA are not available.""",
     "scores": """The error of each period is **forecast − actual**.
 
 Example: actual sales are 100, 110 and 120, and the forecast is 105 each time. The errors are 5, −5 and −15.
@@ -248,7 +255,7 @@ class Series(NamedTuple):
 class Split(NamedTuple):
     folds: int
     horizon: int
-    season: int
+    season: int | None  # None: no season
 
 
 class Setup(NamedTuple):
@@ -414,10 +421,10 @@ def seasonal_chart(training, season, freq):
 
 
 def autocorrelation_chart(series, season, height=330):
-    lags = min(max(season * 2, 12), len(series) // 2, 120)
+    lags = min(max((season or 1) * 2, 12), len(series) // 2, 120)
     values = acf(series, nlags=lags)[1:]
     x = np.arange(1, len(values) + 1)
-    colors = ["#D57A00" if lag % season == 0 else BLUE for lag in x]
+    colors = ["#D57A00" if season and lag % season == 0 else BLUE for lag in x]
     fig = go.Figure(go.Bar(x=x, y=values, marker_color=colors, name="Autocorrelation"))
     bound = 1.96 / np.sqrt(len(series))
     for level in (bound, -bound):
@@ -486,7 +493,7 @@ def results_sheets():
             ("Forecast target", state.series.target), ("First date", y.index[0]), ("Last date", y.index[-1]),
             ("Frequency", y.index.freqstr), ("Periods", len(y)), ("Training periods", len(training_data())),
             ("Validation windows", folds), ("Periods per window and in the final test (h)", horizon),
-            ("Periods in a season (m)", season)]),
+            ("Periods in a season (m)", season or NO_SEASON)]),
     }
     methods = []
     for name, (cfg, automatic) in state.setup.signature[0]:
@@ -739,13 +746,17 @@ def split_page():
         horizon = keep(st.number_input, "Periods per window (h)", 1, limit, key=key, default=min(usual, limit),
                        help=HELP["horizon"])
     training = y.iloc[:-(folds + 1) * horizon]
-    default = {"D": 7, "B": 5, "h": 24, "W": 52, "M": 12, "Q": 4}.get(freq[0], 7)
-    if freq[0] == "W" and len(training) < 2 * default:
-        default = 4  # Too short for a yearly season, which needs two full years of training data.
-    default = min(default, len(training) // 2)
+    suggested, reason = suggest_season(training)
+    if state.series.source == SIMULATION and not suggested:
+        reason = "The model behind this simulated series has no season."
+    key = f"{state.series_id} {suggested}"
     with right:
-        season = keep(st.number_input, "Periods in a season (m)", 2, 365, key=f"season {state.series_id} {default}",
-                      default=default, help=HELP["season"])
+        season = None
+        if keep(st.radio, "Season", [NO_SEASON, HAS_SEASON], key=f"has season {key}", horizontal=True,
+                default=HAS_SEASON if suggested else NO_SEASON, help=HELP["season"]) == HAS_SEASON:
+            season = keep(st.number_input, "Periods in a season (m)", 2, MAX_SEASON, key=f"season {key}",
+                          default=suggested or 4)
+    st.caption(f"**Suggested: {f'm = {suggested}' if suggested else 'no season'}.** {reason}")
     split = Split(folds, horizon, season)
     if state.split != split:
         state.split = split
@@ -776,26 +787,33 @@ def analysis_page():
         hover = "".join(f"<br>{html.escape(str(c)).replace('%{', '{')}: %{{customdata[{i}]:,.6~g}}" for i, c in enumerate(details))
         fig.add_scatter(x=training.index, y=training, name="Observed", line=dict(color=NAVY, width=1.5),
                         customdata=details.to_numpy(), hovertemplate="<b>%{y:,.6~g}</b>" + hover)
-        fig.add_scatter(x=training.index, y=training.rolling(season).mean(), name=f"Average of the last {season} periods",
+        smooth = season or 4
+        fig.add_scatter(x=training.index, y=training.rolling(smooth).mean(), name=f"Average of the last {smooth} periods",
                         line=dict(color="#D57A00", width=2.5))
         show(fig, yaxis_title=str(target), legend=dict(orientation="h", y=1.12), hovermode="x unified",
              xaxis_hoverformat="%Y-%m-%d", hoverlabel_namelength=-1)
         st.caption("The values in the order they were observed. Always start here. Do you see a trend, seasonality or cycles? "
                    "Seasonality has a fixed and known period. Cycles do not. "
-                   "Averaging over a full season cancels the seasonality.")
+                   + ("Averaging over a full season cancels the seasonality." if season else
+                      "The average only smooths the line, so that a trend is easier to see. It doesn't assume a season."))
         if len(details.columns):
             st.caption(f"**Point at a period** to also see {', '.join(map(str, details.columns))}. The plot shows every other numeric "
                        "column that changes in the training data" + (", as an average of the rows of each date." if state.series.combined else ".")
                        + " Most time series methods don't see these columns. SARIMAX can use some of them.")
     with season_tab:
-        seasonal_chart(training, season, freq)
-        st.caption("The values by period of the season, with a separate line for each season. Recent seasons are darker. "
-                   "Lines with a similar shape suggest seasonality.")
+        if season:
+            seasonal_chart(training, season, freq)
+            st.caption("The values by period of the season, with a separate line for each season. Recent seasons are darker. "
+                       "Lines with a similar shape suggest seasonality.")
+        else:
+            st.info("This plot draws one line per season, and step 2 is set to no season. To test a possible season, "
+                    "enter its length in step 2, and check whether the lines have a similar shape.")
     with correlation_tab:
         autocorrelation_chart(training, season)
         st.caption("Can the past predict the future? The bar at lag k is the correlation between the values and the values "
-                   "k periods before. Bars outside the dashed lines are significantly different from zero. Orange bars compare "
-                   "each period with the same period in past seasons.")
+                   "k periods before. Bars outside the dashed lines are significantly different from zero. "
+                   + ("Orange bars compare each period with the same period in past seasons." if season else
+                      "With a season, the bars would rise again at regular lags."))
         with st.expander("What does the pattern suggest?"):
             st.markdown("""
     | Autocorrelation | Model to try |
@@ -809,7 +827,10 @@ def analysis_page():
             st.markdown("These are hints. Compare candidates by AIC and BIC, and by their errors on new data.",
                         help=HELP["criteria"])
     with parts_tab:
-        if len(training) < 2 * season:
+        if not season:
+            st.info("The decomposition separates the trend, the season and the remainder, and step 2 is set to no season. "
+                    "To test a possible season, enter its length in step 2.")
+        elif len(training) < 2 * season:
             st.info("The decomposition needs at least two full seasons of training data.")
         else:
             decomposition_chart(training, season)
@@ -906,14 +927,14 @@ def smoothing_settings(name):
                  for low, high, step, value in [SLIDERS[label[0]]])
 
 
-def arima_settings(name):
+def arima_settings(name, season):
     """The orders that the method uses. Returns whether to search for them, the orders, and whether to include c."""
-    letters = {"AR": "p", "MA": "q", "ARMA": "pq", "ARIMA": "pdq"}.get(name, "pdqPDQ")
+    letters = {"AR": "p", "MA": "q", "ARMA": "pq", "ARIMA": "pdq"}.get(name, "pdqPDQ" if season else "pdq")
     listed = ", ".join(letters[:-1]) + (" and " if len(letters) > 1 else "") + letters[-1]
     manual = "Set it myself" if len(letters) == 1 else MANUAL
     automatic = keep(st.radio, f"Choose {listed}", [AUTOMATIC, manual], key=f"{name} choice", default=AUTOMATIC,
                      horizontal=True, help=HELP["auto_arima"]) == AUTOMATIC
-    orders = {"p": 1, "d": 1, "q": 1, "P": 1, "D": 0, "Q": 0}
+    orders = {"p": 1, "d": 1, "q": 1, "P": int(bool(season)), "D": 0, "Q": 0}
     if automatic:
         st.caption(f"The app chooses {listed} on the training data, by AICc.")
     else:
@@ -967,12 +988,18 @@ def method_card(name, training, season):
     """One method: select it, read about it, and set its parameters. Returns None if it is not selected."""
     with st.container(border=True):
         with st.container(horizontal=True, vertical_alignment="center", gap="small"):
-            selected = keep(st.checkbox, f"**{name}**", key=f"use {name}", default=name in DEFAULT_METHODS)
+            unavailable = name in SEASON_ONLY and not season
+            if unavailable:
+                selected = st.checkbox(f"**{name}**", value=False, disabled=True, key=f"unavailable {name}")
+            else:
+                selected = keep(st.checkbox, f"**{name}**", key=f"use {name}", default=name in DEFAULT_METHODS)
             with st.popover("How it works", type="tertiary", key=f"details {name}"):
                 method_details(name)
             links = {**LINKS[name], **({"Code": code_link(name)} if name in OWN_CODE else {})}
             st.caption(" · ".join(f"[{label}]({url})" for label, url in links.items()), width="content")
         st.markdown(MODELS[name])
+        if unavailable:
+            st.caption("**Not available:** this method needs a season, and step 2 is set to no season.")
         if not selected:
             return None
         automatic, values, x = False, {}, None
@@ -983,14 +1010,15 @@ def method_card(name, training, season):
         elif name in ARIMA_MODELS:
             if name == "SARIMAX":
                 x = feature_settings()
-            automatic, values = arima_settings(name)
+            automatic, values = arima_settings(name, season)
         elif name == "Prophet":
             automatic, values = prophet_settings()
         elif name != "Seasonal naive":
             st.caption("No parameters to set.")
         if name in ("Seasonal naive", "Holt-Winters", "SARIMA", "SARIMAX", "Prophet"):
-            st.caption(f"It uses the season from step 2, m = {season}.")
-        return Settings(season=season, **values), automatic, x
+            st.caption(f"It uses the season from step 2, m = {season}." if season else
+                       "It has no seasonal terms, because step 2 is set to no season.")
+        return Settings(season=season or 1, **values), automatic, x
 
 
 def compare_page():
@@ -1201,7 +1229,7 @@ def future_page():
     if state.future is not None and len(state.future) == steps:
         future = state.future
         band = state.future_range
-        chart(y.tail(max(3 * season, steps)), {method: future}, band)
+        chart(y.tail(max(3 * (season or 4), steps)), {method: future}, band)
         if band is None:
             st.info(f"There is no range for this forecast. {state.range_issue}")
         else:
@@ -1263,7 +1291,7 @@ if state.series:
     if state.split:
         folds, horizon, season = state.split
         text += (f"  \n**Split:** {len(training_data())} training, {f'{folds} × ' if folds > 1 else ''}{horizon} validation, "
-                 f"{horizon} test  \n**Season:** m = {season}")
+                 f"{horizon} test  \n**Season:** {f'm = {season}' if season else 'none'}")
     summary.caption(text, help=HELP["season"] if state.split else None)
 export_button(export_place)
 if entered:
