@@ -241,6 +241,7 @@ class Series(NamedTuple):
     target: Any
     filter_column: Any
     combined: bool
+    changed: bool  # Rows were combined, or zeros were added.
     y: pd.Series
 
 
@@ -657,6 +658,13 @@ def read_series():
                          default=25 if source == RETAIL and filter_column == "sku" else values[0])
         data = data[data[filter_column] == value]
     rows = len(data)
+    first = data.head(10)  # Not the last rows: the final test stays hidden.
+    st.markdown(f"**Preview: first {len(first)} of the {rows:,} rows"
+                + (f" with {filter_column} = {value}**" if filter_column is not None else "**, without a filter"))
+    preview = first.astype({c: int for c in first.select_dtypes("bool")})
+    for column in preview.select_dtypes("datetime"):
+        preview[column] = date_labels(pd.DatetimeIndex(preview[column]))
+    st.dataframe(preview, hide_index=True, width="stretch")
     flags = binary_columns(data)
     try:
         data = combine(data, date, target)
@@ -664,8 +672,6 @@ def read_series():
         if combined:
             st.caption(f"**{rows:,} rows were combined into {len(data):,} dates.** For each date, {target} is the total. "
                        "Other numeric columns, which SARIMAX can use, are simple averages.")
-        elif filter_column is not None:
-            st.caption(f"Using the {rows:,} rows with {filter_column} = {value}.")
         missing, weekdays = missing_dates(data[date])
         if len(missing):
             count = f"{len(missing):,} {'weekday' if weekdays else 'date'}{'s' * (len(missing) > 1)}"
@@ -686,7 +692,7 @@ def read_series():
         return None
     name = state.upload[0] if source == UPLOAD else f"{source}, {kind}" if source == SIMULATION else source
     label = f"{name} · {target}" + (f" · {filter_column} = {value}" if filter_column is not None else "")
-    series = Series(source, label, data, date, str(target), filter_column, combined, y)
+    series = Series(source, label, data, date, str(target), filter_column, combined, combined or len(missing) > 0, y)
     # Everything that later stages use. The other numeric columns matter for SARIMAX.
     identity = hashlib.sha256((repr((source, label, date, filter_column)) + data.to_csv()).encode()).hexdigest()[:16]
     return identity, series
@@ -707,9 +713,10 @@ def series_page():
     y = state.series.y
     st.markdown(f"**{len(y):,} periods**, from {' to '.join(date_labels(y.index[[0, -1]]))} (frequency {y.index.freqstr})",
                 help=frequency_help(y.index.freqstr))
-    st.markdown("**First rows of the series**")
-    first_rows = state.series.data.head()
-    st.dataframe(first_rows.assign(**{str(state.series.date): date_labels(pd.DatetimeIndex(first_rows[state.series.date]))}), hide_index=True, width="stretch")
+    if state.series.changed:  # Otherwise, the preview above already shows the series.
+        st.markdown("**First rows of the series**")
+        first_rows = state.series.data.head()
+        st.dataframe(first_rows.assign(**{str(state.series.date): date_labels(pd.DatetimeIndex(first_rows[state.series.date]))}), hide_index=True, width="stretch")
     st.caption("The plots come after the split, and use only the training data.")
     if st.button("Continue to the split", type="primary"):
         open_stage(1)

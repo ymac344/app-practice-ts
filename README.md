@@ -36,7 +36,7 @@ The session ID is random and has no personal data. It stays the same in every ex
 
 Upload CSV or XLSX with regular timestamps and a finite numeric target. Use ISO dates or Excel dates. For XLSX, the app reads the first sheet. The app sorts timestamps and normalizes them to UTC.
 
-**Filter by (optional)** keeps only the rows with one value of a column, for example one product. If several of the remaining rows share a timestamp, the app combines them: it adds up the target and takes the simple average of every other numeric column. Without a filter, this gives the total over all rows. The app does not group daily transactions into weeks or months, so aggregate those first.
+**Filter by (optional)** keeps only the rows with one value of a column, for example one product. If several of the remaining rows share a timestamp, the app combines them: it adds up the target and takes the simple average of every other numeric column. Without a filter, this gives the total over all rows. The app does not group daily transactions into weeks or months, so aggregate those first. The preview table shows the first 10 rows of the selection and the total number of rows.
 
 **Missing dates.** Forecasts need evenly spaced dates. If some are missing, the app says how many and offers **Add zeros for missing dates**. It is off by default, because a missing date can mean no sales or no record. The app finds the spacing from the data (hours, days, weekdays, weeks or months) and fills only between the first and last date of the selected rows. On added dates the target is 0, columns with only 0 and 1 get 0, and other numeric columns keep their previous value.
 

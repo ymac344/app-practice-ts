@@ -250,10 +250,13 @@ def test_filter_app(monkeypatch):
     app = start()
     box = lambda label: next(b for b in app.selectbox if b.label == label)
     assert any("120 rows were combined into 40 dates" in c.value for c in app.caption)
+    assert any("of the 120 rows" in m.value for m in app.markdown)
+    assert [len(d.value) for d in app.dataframe] == [10, 5]
     box("Filter by (optional)").set_value("sku").run()
     box("Value of sku").set_value(3).run()
     assert not app.exception and not app.error
-    assert any("40 rows with sku = 3" in c.value for c in app.caption)
+    assert any("40 rows with sku = 3" in m.value for m in app.markdown)
+    assert len(app.dataframe) == 1 and app.dataframe[0].value["sku"].tolist() == [3] * 10
     for label in CONTINUE:
         click(app, label)
     choose(app, ["Mean", "SARIMAX"])
