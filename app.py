@@ -902,10 +902,16 @@ def alpha_settings(training):
     else:
         alpha = keep(st.slider, "α", 0.05, 1.0, step=0.05, key="alpha", default=0.4)
     shown = automatic if alpha is None else alpha
+    series = state.series
+    # The filter, such as sku = 20, or else the name of the dataset.
+    marker = f" · {series.filter_column} = "
+    chosen = (marker.removeprefix(" · ") + series.label.split(marker, 1)[1] if series.filter_column is not None
+              else series.label.removesuffix(f" · {series.target}"))
     with st.expander("How does α change the errors and the weights?"):
         left, right = st.columns(2)
         with left:
-            st.markdown("**Error for each α** (RMSE, one period ahead, training data)", help=HELP["RMSE"])
+            st.markdown(f"**Error for each α: {chosen}**", help=HELP["RMSE"])
+            st.caption("RMSE, one period ahead, training data.")
             errors = ses(training, ALPHAS)[1]
             fig = go.Figure(go.Scatter(x=ALPHAS, y=errors, line=dict(color=BLUE), name="RMSE"))
             fig.add_scatter(x=[shown], y=ses(training, [shown])[1], mode="markers",
@@ -913,6 +919,7 @@ def alpha_settings(training):
             show(fig, height=280, xaxis_title="α", yaxis_title="RMSE", legend=dict(orientation="h", y=1.15))
         with right:
             st.markdown("**Weight of each past observation**")
+            st.caption("The weights depend only on α, not on the series.")
             weights = {f"α = {v:.2f}": [v * (1 - v) ** j for j in range(6)]
                        for v in sorted({0.2, 0.4, 0.6, 0.8, shown})}
             rows = ["y(T)", *[f"y(T−{j})" for j in range(1, 6)]]

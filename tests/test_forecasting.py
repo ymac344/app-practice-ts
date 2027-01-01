@@ -492,6 +492,7 @@ def test_retail_app():
     next(b for b in app.selectbox if b.label == "Filter by (optional)").set_value("sku").run()
     for label in CONTINUE:
         click(app, label)
+    assert any("Error for each α: sku = 25**" in m.value for m in app.markdown)
     choose(app, ["Naive", "ARIMA", "SARIMAX"])
     features = next(m for m in app.multiselect if m.label == "Features")
     assert features.options == ["feat_main_page", "price"] and features.value == ["feat_main_page"]
@@ -522,6 +523,8 @@ def test_season_of_each_dataset(dataset, model, season):
     assert app.session_state["split"].season == season
     assert any("Suggested:" in c.value for c in app.caption)
     click(click(app, CONTINUE[1]), CONTINUE[2])
+    name = "sku = 25" if "retailer" in dataset else f"{dataset}, {model}" if model else dataset
+    assert any(f"Error for each α: {name}**" in m.value for m in app.markdown)
 
 
 def test_no_season_app():
